@@ -49,11 +49,16 @@ async function chargerMoi(token: string): Promise<DroitsMoi | null> {
   if (!token || !gateway) return null;
   try {
     const res = await fetch(`${gateway}/api/permissions/me`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // Sans réponse valable, le périmètre se ferme (peutVoirTout) : un admin reçoit alors 404 sur les lieux qui ne
+      // sont pas « les siens ». La trace permet de relier un 404 inattendu à une panne du gateway.
+      console.warn(`[perms] gateway : HTTP ${res.status} sur /api/permissions/me, périmètre fermé pour cette requête`);
+      return null;
+    }
     const body = (await res.json()) as { data?: DroitsMoi };
     return body?.data ?? null;
   } catch (e) {
-    console.warn("[perms] gateway injoignable :", (e as Error).message);
+    console.warn("[perms] gateway injoignable, périmètre fermé pour cette requête :", (e as Error).message);
     return null;
   }
 }
