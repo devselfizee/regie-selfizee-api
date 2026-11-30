@@ -99,6 +99,11 @@ const GROUPES: Groupe[] = [
     permissions: [
       { key: "evenements.view", label: "Voir la configuration et les événements d'un lieu" },
       { key: "evenements.edit", label: "Créer, modifier et publier les événements, cadres et illustrations" },
+      {
+        key: "evenements.tarifs_edit",
+        label: "Modifier les tarifs d'un événement",
+        description: "Prix des tirages, paliers, version numérique, envoi postal. Sans ce droit, un événement garde les tarifs qu'il avait (ceux du lieu à la création).",
+      },
       { key: "illustrations.edit", label: "Gérer la bibliothèque des séries d'illustrations" },
     ],
   },
@@ -171,7 +176,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 7, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 8, groups: GROUPES };
 }
 
 /** Toutes les clés du schéma (contrôle des fautes de frappe dans les tests) */
