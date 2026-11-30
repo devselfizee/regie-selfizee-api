@@ -187,7 +187,8 @@ configEvenementRouter.get(
     const [affectations, derniers, installes] = await Promise.all([
       prisma.affectationBorne.findMany({
         where: { lieuId, debut: { lte: maintenant }, OR: [{ fin: null }, { fin: { gt: maintenant } }], borne: { supprimeLe: null } },
-        select: { borne: { select: { id: true, identifiant: true, logicielVersion: true } } },
+        // dernierHeartbeat : une borne qui ne donne plus signe de vie ne viendra pas chercher la nouvelle version
+        select: { borne: { select: { id: true, identifiant: true, logicielVersion: true, dernierHeartbeat: true } } },
         orderBy: { borne: { identifiant: "asc" } },
       }),
       prisma.$queryRaw<{ borne_id: number; code: string; version: number; etat: string; message: string | null; created_at: Date }[]>`
