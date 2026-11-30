@@ -16,6 +16,8 @@ import { cheminAbsolu, existe } from "../lib/stockage.js";
 // /api/lieux ; mêmes droits que les événements Régie.
 // Avenant du 24/11/2026 : « événement sur mesure ». Sur un créneau, l'exploitant dépose le zip de l'événement booth
 // retouché ; la Régie le sert aux bornes (zipBooth.ts). Le zip est celui du code : tous ses créneaux, sur tous les lieux.
+// 30/11/2026 : un événement booth peut être le par défaut du lieu (par_defaut). Il tourne hors programmation, à la place
+// du par défaut de la Régie ; ses dates sont gardées mais ne comptent plus, et il ne bloque aucun créneau.
 export const evenementsBoothRouter = Router();
 const voir = requirePerm("evenements.view");
 const modifier = requirePerm("evenements.edit");
@@ -53,13 +55,13 @@ function quand(c: Creneau) {
  * Un seul événement booth à la fois sur un lieu (retour du 25/11/2026) : refuse un créneau qui en chevauche un autre du
  * lieu, quel que soit son code (deux fois le même créneau, ou deux événements booth en même temps). Se suivre est permis
  * (l'un finit à 21:00, l'autre commence à 21:00). Le même code à d'autres dates, et un booth pendant un événement de la
- * Régie, restent permis (celui qui a commencé le plus tard tourne).
+ * Régie, restent permis (celui qui a commencé le plus tard tourne). Le booth par défaut du lieu n'occupe aucun créneau.
  */
 async function verifierCreneauLibre(lieuId: number, s: ReturnType<typeof lireSaisie>, sauf?: number) {
   const { debut, fin } = instantsDe(s);
   // Les créneaux dont les jours touchent la saisie, puis la comparaison à la minute
   const voisins = await prisma.evenementBooth.findMany({
-    where: { lieuId, ...(sauf ? { id: { not: sauf } } : {}), dateDebut: { lte: enDate(s.dateFin) }, dateFin: { gte: enDate(s.dateDebut) } },
+    where: { lieuId, parDefaut: false, ...(sauf ? { id: { not: sauf } } : {}), dateDebut: { lte: enDate(s.dateFin) }, dateFin: { gte: enDate(s.dateDebut) } },
     select: { code: true, nom: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true },
     orderBy: { dateDebut: "asc" },
   });
@@ -73,13 +75,18 @@ async function verifierCreneauLibre(lieuId: number, s: ReturnType<typeof lireSai
   }
 }
 
-const selection = { id: true, code: true, nom: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true, createdAt: true, updatedAt: true } as const;
-type Ligne = { id: number; code: string; nom: string | null; dateDebut: Date; dateFin: Date; heureDebut: string | null; heureFin: string | null; createdAt: Date; updatedAt: Date };
+const selection = { id: true, code: true, nom: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true, parDefaut: true, createdAt: true, updatedAt: true } as const;
+type Ligne = { id: number; code: string; nom: string | null; dateDebut: Date; dateFin: Date; heureDebut: string | null; heureFin: string | null; parDefaut: boolean; createdAt: Date; updatedAt: Date };
 const versJson = (e: Ligne) => ({
   id: e.id, code: e.code, nom: e.nom, origine: "booth" as const,
   dateDebut: jourIso(e.dateDebut), dateFin: jourIso(e.dateFin), heureDebut: e.heureDebut, heureFin: e.heureFin,
+  // Par défaut du lieu : tourne hors programmation, ses dates ne comptent plus
+  parDefaut: e.parDefaut,
   creeLe: e.createdAt, modifieLe: e.updatedAt,
 });
+
+/** Les dates d'un créneau enregistré, sous la forme d'une saisie (pour revérifier qu'elles sont libres). */
+const saisieDe = (e: Ligne) => ({ code: e.code, nom: e.nom, dateDebut: jourIso(e.dateDebut), dateFin: jourIso(e.dateFin), heureDebut: e.heureDebut, heureFin: e.heureFin });
 
 async function creneauDe(lieuId: number, bid: number) {
   const e = await prisma.evenementBooth.findFirst({ where: { id: bid, lieuId }, select: selection });
@@ -164,7 +171,8 @@ evenementsBoothRouter.put(
     await verifierAccesLieu(req.utilisateur, lieuId);
     const avant = await creneauDe(lieuId, Number(req.params.bid));
     const s = lireSaisie(req.body);
-    await verifierCreneauLibre(lieuId, s, avant.id);
+    // Par défaut : ses dates ne comptent pas, il ne peut chevaucher personne
+    if (!avant.parDefaut) await verifierCreneauLibre(lieuId, s, avant.id);
     const e = await prisma.evenementBooth.update({
       where: { id: avant.id },
       data: { code: s.code, nom: s.nom, dateDebut: enDate(s.dateDebut), dateFin: enDate(s.dateFin), heureDebut: s.heureDebut, heureFin: s.heureFin },
@@ -190,6 +198,46 @@ evenementsBoothRouter.delete(
       data: { userId: req.utilisateur?.id ?? null, entite: "evenement_booth", entiteId: String(e.id), action: "SUPPRESSION", avant: versJson(e) },
     });
     res.status(204).end();
+  })
+);
+
+// PUT /api/lieux/:id/evenements-booth/:bid/par-defaut { actif } — fait de cet événement booth le par défaut du lieu :
+// il tourne hors programmation, à la place du par défaut de la Régie (qui reste dans la Régie, et reprend dès qu'on
+// décoche). Un seul par lieu : le précédent redevient un créneau daté. Le retirer le remet à ses dates, si elles sont
+// libres.
+evenementsBoothRouter.put(
+  "/:id/evenements-booth/:bid/par-defaut",
+  modifier,
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const lieuId = Number(req.params.id);
+    await verifierAccesLieu(req.utilisateur, lieuId);
+    const e = await creneauDe(lieuId, Number(req.params.bid));
+    const { actif } = z.object({ actif: z.boolean() }).parse(req.body);
+    if (e.parDefaut === actif) return res.json((await avecZip(lieuId, [e]))[0]);
+    const auteur = req.utilisateur?.id ?? null;
+    if (actif) {
+      const precedent = await prisma.evenementBooth.findFirst({ where: { lieuId, parDefaut: true }, select: selection });
+      // Le précédent retrouve ses dates : refusé s'il retombe sur un autre créneau booth (il faut d'abord le déplacer)
+      if (precedent) await verifierCreneauLibre(lieuId, saisieDe(precedent), precedent.id);
+      await prisma.$transaction([
+        // D'abord le retrait : l'index unique n'admet qu'un par défaut par lieu
+        prisma.evenementBooth.updateMany({ where: { lieuId, parDefaut: true }, data: { parDefaut: false } }),
+        prisma.evenementBooth.update({ where: { id: e.id }, data: { parDefaut: true } }),
+        prisma.auditLog.create({
+          data: { userId: auteur, entite: "evenement_booth", entiteId: String(e.id), action: "PAR_DEFAUT", avant: { precedent: precedent?.code ?? null }, apres: { lieuId, code: e.code, parDefaut: true } },
+        }),
+      ]);
+    } else {
+      // Il redevient un créneau daté : ses dates doivent être libres
+      await verifierCreneauLibre(lieuId, saisieDe(e), e.id);
+      await prisma.$transaction([
+        prisma.evenementBooth.update({ where: { id: e.id }, data: { parDefaut: false } }),
+        prisma.auditLog.create({
+          data: { userId: auteur, entite: "evenement_booth", entiteId: String(e.id), action: "RETRAIT_PAR_DEFAUT", apres: { lieuId, code: e.code, parDefaut: false } },
+        }),
+      ]);
+    }
+    res.json((await avecZip(lieuId, [{ ...e, parDefaut: actif }]))[0]);
   })
 );
 

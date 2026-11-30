@@ -80,6 +80,34 @@ describe("créneaux booth d'un lieu", () => {
     await lecteur.delete(`/api/lieux/${lieuA}/evenements-booth/${c.body.id}`).expect(403);
   });
 
+  it("par défaut du lieu : un seul à la fois, hors programmation ; il ne bloque aucun créneau et retrouve ses dates quand on le retire", async () => {
+    const url = `/api/lieux/${lieuA}/evenements-booth`;
+    const eglise = (await admin.post(url).send({ code: "LIBM", nom: "Church défaut", dateDebut: "2026-11-28", dateFin: "2026-11-28", heureDebut: "11:00", heureFin: "18:00" }).expect(201)).body;
+    expect(eglise.parDefaut).toBe(false);
+    const d = await admin.put(`${url}/${eglise.id}/par-defaut`).send({ actif: true }).expect(200);
+    expect(d.body).toMatchObject({ id: eglise.id, code: "LIBM", parDefaut: true });
+
+    // Ses dates ne comptent plus : un autre booth peut être programmé dessus
+    const soiree = (await admin.post(url).send({ code: "AB12", dateDebut: "2026-11-28", dateFin: "2026-11-28", heureDebut: "12:00", heureFin: "14:00" }).expect(201)).body;
+    // Le retirer du par défaut le remettrait sur ce créneau occupé : refusé
+    expect((await admin.put(`${url}/${eglise.id}/par-defaut`).send({ actif: false }).expect(409)).body.error).toBe("CRENEAU_OCCUPE");
+
+    // Un autre devient le par défaut : le précédent doit pouvoir retrouver ses dates
+    const noel = (await admin.post(url).send({ code: "CD34", dateDebut: "2026-12-24", dateFin: "2026-12-24" }).expect(201)).body;
+    await admin.put(`${url}/${noel.id}/par-defaut`).send({ actif: true }).expect(409);
+    await admin.delete(`${url}/${soiree.id}`).expect(204);
+    await admin.put(`${url}/${noel.id}/par-defaut`).send({ actif: true }).expect(200);
+    const liste = (await admin.get(url).expect(200)).body as { code: string; parDefaut: boolean }[];
+    expect(liste.filter((e) => e.parDefaut).map((e) => e.code)).toEqual(["CD34"]);
+
+    // Sans le droit d'écriture, ou sur le créneau d'un autre lieu : refusé
+    await en("alice@test.fr", "app.access,lieux.view_own,evenements.view").put(`${url}/${noel.id}/par-defaut`).send({ actif: false }).expect(403);
+    await admin.put(`/api/lieux/${lieuB}/evenements-booth/${noel.id}/par-defaut`).send({ actif: true }).expect(404);
+
+    await admin.put(`${url}/${noel.id}/par-defaut`).send({ actif: false }).expect(200);
+    expect(await prisma.evenementBooth.count({ where: { lieuId: lieuA, parDefaut: true } })).toBe(0);
+  });
+
   it("un seul événement booth à la fois sur un lieu : chevauchement refusé, quel que soit le code ; se suivre, un autre lieu ou une autre date restent permis", async () => {
     const soiree = { code: "XDXD", nom: "Soirée", dateDebut: "2026-11-26", dateFin: "2026-11-26", heureDebut: "20:00", heureFin: "22:00" };
     const c = await admin.post(`/api/lieux/${lieuA}/evenements-booth`).send(soiree).expect(201);

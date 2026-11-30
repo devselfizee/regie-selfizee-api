@@ -1,6 +1,6 @@
 # Mise à jour automatique des événements sur les bornes
 
-Régie Selfizee · API bornes · v1.3 du 25/11/2026
+Régie Selfizee · API bornes · v1.4 du 30/11/2026
 
 Pour les codes d'événement Régie (`R…`), la borne n'a plus besoin qu'on tape un code : elle demande à la Régie quel
 événement faire tourner, le télécharge, le recharge quand il est republié, et signale ce qu'elle a installé.
@@ -15,6 +15,11 @@ plus**. C'est un événement **sur mesure** : l'exploitant a déposé son zip da
 Régie** (`statut`, puis le zip), exactement comme un événement Régie. `version: 0` garde son sens (la borne le prend
 chez booth). Aucun nouveau champ ; voir [Événement booth sur mesure](#événement-booth-sur-mesure).
 
+**v1.4 (30/11/2026, booth par défaut)** : l'exploitant peut désigner un **événement booth comme événement par défaut
+d'un lieu**. `actuel` peut alors être un événement `origine: "booth"` avec **`parDefaut: true`** (et un `nom`, qui peut
+être non nul). Aucun nouveau champ, aucune nouvelle route ; voir
+[Événement booth par défaut](#événement-booth-par-défaut).
+
 ## Sommaire
 
 - [Le principe](#le-principe)
@@ -27,6 +32,7 @@ chez booth). Aucun nouveau champ ; voir [Événement booth sur mesure](#événem
 - [Boucle conseillée](#boucle-conseillée)
 - [Événement booth dans le programme](#événement-booth-dans-le-programme)
 - [Événement booth sur mesure](#événement-booth-sur-mesure)
+- [Événement booth par défaut](#événement-booth-par-défaut)
 - [Erreurs](#erreurs)
 - [Essais en DEV](#essais-en-dev)
 
@@ -100,7 +106,7 @@ Réponse `200` :
 
 | Champ | Sens |
 | --- | --- |
-| `actuel` | L'événement à faire tourner maintenant. Parmi les événements personnalisés en cours (Régie ou booth), celui qui a commencé le plus tard ; sinon l'événement par défaut (`parDefaut: true`, `nom: null`). Un événement Régie dont le zip n'est pas prêt est sauté. |
+| `actuel` | L'événement à faire tourner maintenant. Parmi les événements personnalisés en cours (Régie ou booth), celui qui a commencé le plus tard ; sinon l'événement par défaut (`parDefaut: true` ; `nom: null` pour celui de la Régie). Depuis la v1.4, le par défaut peut être un événement booth (`origine: "booth"`, voir [Événement booth par défaut](#événement-booth-par-défaut)). Un événement Régie dont le zip n'est pas prêt est sauté. |
 | `origine` | `"regie"` : événement de la Régie, à télécharger par `statut` et le zip. `"booth"` avec `version: 0` : code booth, à charger par la borne elle-même (voir [Événement booth dans le programme](#événement-booth-dans-le-programme)). `"booth"` avec une `version` de 1 ou plus : événement booth sur mesure, son zip est à la Régie (voir [Événement booth sur mesure](#événement-booth-sur-mesure)). Toujours présent depuis la v1.2. |
 | `actuel.jusqua` | Fin de l'événement ; pour le par défaut, début du prochain événement prêt. `null` : rien de prévu. |
 | `actuel: null` | Rien de publié pour ce lieu : garder ce qui tourne. |
@@ -289,6 +295,36 @@ déposer son zip (le zip de booth ou le dossier d'une borne, retouché). La Rég
 - **Un zip par code** : il vaut pour tous les créneaux de ce code, sur tous les lieux où il est programmé.
 - L'événement **reste un événement booth** pour le reste : ses médias restent des médias booth (pas de
   `platform: "regie"`) ; ventes, parcours et heartbeat partent à la Régie avec le code de l'événement, comme avant.
+
+## Événement booth par défaut
+
+Depuis la v1.4 (30/11/2026), l'exploitant peut dire dans la Régie qu'un événement booth est l'**événement par défaut**
+d'un lieu (fiche du lieu › Configuration › menu ⋯ du créneau booth › « Utiliser comme événement par défaut »). Il tourne
+alors **hors programmation**, à la place de l'événement par défaut de la Régie.
+
+```json
+{ "actuel": { "code": "LIBM", "origine": "booth", "nom": "Church défaut", "parDefaut": true,
+              "version": 1, "publieLe": "2026-11-28T10:12:00.000Z", "status": "complete",
+              "jusqua": "2026-12-05T20:00:00.000+01:00" },
+  "prochains": [ … ] }
+```
+
+- **Rien de nouveau à lire** : c'est un événement booth comme un autre. `version: 0` : la borne le charge chez booth ;
+  `version` de 1 ou plus : événement sur mesure, zip à la Régie (`statut`). Seul `parDefaut` vaut `true`.
+- **`nom`** peut être renseigné (libellé saisi dans la Régie) ou `null` : ne pas s'appuyer sur `nom: null` pour
+  reconnaître le par défaut, lire `parDefaut`.
+- **`jusqua`** : début du prochain événement programmé prêt, comme pour le par défaut de la Régie ; `null` si rien n'est
+  prévu. Un événement programmé (Régie ou booth) garde la priorité pendant son créneau, puis la borne revient au booth
+  par défaut.
+- Il n'apparaît **jamais dans `prochains`** : il n'a pas de créneau.
+- **Zip sur mesure à redéposer** (`obsolete`) : la Régie renvoie alors son propre événement par défaut dans `actuel`,
+  pour que la borne ait toujours quelque chose de prêt.
+- **Retiré du par défaut** dans la Régie : au programme suivant, `actuel` redevient l'événement par défaut de la Régie
+  (`origine: "regie"`, `parDefaut: true`).
+- `statut`, `versions` et `installation` répondent pour ce code comme pour un créneau booth.
+
+À confirmer de votre côté : la borne ne fait rien de particulier quand `parDefaut` est vrai (elle suit `actuel.code`,
+`origine` et `version`). Si elle s'appuie sur `parDefaut` pour autre chose, dites-le nous.
 
 ## Erreurs
 

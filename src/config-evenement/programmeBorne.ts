@@ -16,6 +16,8 @@ import { versionServie, zipsBoothDe, type ZipBoothServi } from "./zipBooth.js";
 // code tel quel, avec origine « booth », version 0 et status « complete » : la borne le charge par booth, sans zip.
 // Avenant du 24/11/2026 : un événement booth « sur mesure » (zip déposé dans la Régie, zipBooth.ts) porte la version
 // du dernier dépôt (1 ou plus) : la borne prend alors son zip à la Régie (statut), comme pour un événement Régie.
+// 30/11/2026 (contrat v1.4) : un événement booth peut être le par défaut du lieu (evenements_booth.par_defaut). Il
+// tourne hors programmation à la place du par défaut de la Régie, avec `parDefaut: true` et `origine: "booth"`.
 
 /** Combien de jours de programmation à venir la borne reçoit (de quoi précharger les zips). */
 const HORIZON_JOURS = 14;
@@ -28,7 +30,7 @@ export interface EvenementBorne {
   code: string;
   /** « regie » : événement de la Régie (zip) ; « booth » : code booth à charger par la borne elle-même */
   origine: OrigineEvenement;
-  /** null pour l'événement par défaut */
+  /** null pour l'événement par défaut de la Régie ; un booth par défaut garde son libellé */
   nom: string | null;
   parDefaut: boolean;
   /**
@@ -70,7 +72,7 @@ const chargerEvenements = (lieuId: number) =>
 export const jourIso = (d: Date) => d.toISOString().slice(0, 10);
 
 const chargerBooth = (lieuId: number) =>
-  prisma.evenementBooth.findMany({ where: { lieuId }, select: { id: true, code: true, nom: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true } });
+  prisma.evenementBooth.findMany({ where: { lieuId }, select: { id: true, code: true, nom: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true, parDefaut: true } });
 
 async function versBorne(e: Ligne): Promise<EvenementBorne> {
   return {
@@ -85,9 +87,9 @@ async function versBorne(e: Ligne): Promise<EvenementBorne> {
 }
 
 /** Un code booth pour la borne : version 0 (chez booth), ou la version de son zip sur mesure s'il est servi. */
-async function boothVersBorne(code: string, nom: string | null, z: ZipBoothServi | undefined): Promise<EvenementBorne> {
-  if (!z || versionServie(z) === 0) return { code, origine: "booth", nom, parDefaut: false, version: 0, publieLe: null, status: "complete" };
-  return { code, origine: "booth", nom, parDefaut: false, version: z.version, publieLe: z.publieeLe ? z.publieeLe.toISOString() : null, status: await etatDuZip(z) };
+async function boothVersBorne(code: string, nom: string | null, z: ZipBoothServi | undefined, parDefaut = false): Promise<EvenementBorne> {
+  if (!z || versionServie(z) === 0) return { code, origine: "booth", nom, parDefaut, version: 0, publieLe: null, status: "complete" };
+  return { code, origine: "booth", nom, parDefaut, version: z.version, publieLe: z.publieeLe ? z.publieeLe.toISOString() : null, status: await etatDuZip(z) };
 }
 
 /**
@@ -95,6 +97,8 @@ async function boothVersBorne(code: string, nom: string | null, z: ZipBoothServi
  * personnalisés en cours (Régie ou booth), celui qui a commencé le plus tard ; sinon le par défaut. Un événement dont
  * le zip n'est pas prêt (jamais publié, ou à republier) est sauté : la borne garde ce qui marche (le par défaut).
  * Un créneau booth sans zip déposé est toujours prêt : la Régie n'a rien à lui fournir.
+ * Le par défaut est l'événement booth désigné comme tel sur le lieu, s'il y en a un et qu'il est prêt (ses dates ne
+ * comptent pas) ; sinon celui de la Régie.
  */
 export async function programmePourBorne(borne: Pick<Borne, "id">, maintenant = new Date()): Promise<ProgrammeBorne> {
   const lieuId = await lieuDeLaBorne(borne.id, maintenant);
@@ -105,6 +109,9 @@ export async function programmePourBorne(borne: Pick<Borne, "id">, maintenant = 
     chargerBooth(lieuId),
   ]);
   const zipsBooth = await zipsBoothDe(booth.map((e) => e.code));
+  // Le booth par défaut du lieu sort de la programmation datée : il tourne quand rien d'autre n'est programmé
+  const boothDefaut = booth.find((e) => e.parDefaut);
+  const creneaux = booth.filter((e) => !e.parDefaut);
 
   const t = maintenant.getTime();
   const horizon = t + HORIZON_JOURS * 86_400_000;
@@ -120,7 +127,7 @@ export async function programmePourBorne(borne: Pick<Borne, "id">, maintenant = 
       lisibles.map(async ({ e, l }) => ({ b: await versBorne(e), debut: instantParis(l.dateDebut, l.heureDebut, false), fin: instantParis(l.dateFin, l.heureFin, true) }))
     )),
     ...(await Promise.all(
-      booth.map(async (e) => ({
+      creneaux.map(async (e) => ({
         b: await boothVersBorne(e.code, e.nom, zipsBooth.get(e.code)),
         debut: instantParis(jourIso(e.dateDebut), e.heureDebut, false),
         fin: instantParis(jourIso(e.dateFin), e.heureFin, true),
@@ -128,7 +135,10 @@ export async function programmePourBorne(borne: Pick<Borne, "id">, maintenant = 
     )),
   ];
   const defaut = evenements.find((e) => e.habituel);
-  const bDefaut = defaut ? await versBorne(defaut) : null;
+  const regieDefaut = defaut ? await versBorne(defaut) : null;
+  // Booth par défaut dont le zip sur mesure est à redéposer : le par défaut de la Régie reprend (la borne garde ce qui marche)
+  const bBoothDefaut = boothDefaut ? await boothVersBorne(boothDefaut.code, boothDefaut.nom, zipsBooth.get(boothDefaut.code), true) : null;
+  const bDefaut = bBoothDefaut?.status === "complete" ? bBoothDefaut : regieDefaut;
 
   // En cours et prêts : celui qui a commencé le plus tard
   const enCours = ponctuels

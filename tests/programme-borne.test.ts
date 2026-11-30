@@ -249,6 +249,43 @@ describe("événement booth sur mesure : zip déposé dans la Régie (avenant du
   });
 });
 
+describe("événement booth par défaut du lieu (30/11/2026)", () => {
+  it("tourne hors programmation à la place du par défaut de la Régie, quelles que soient ses dates ; un événement programmé reprend la main", async () => {
+    b.evenements = b.evenements.filter((e) => e.code !== "RHAL");
+    // Ses dates sont passées : elles ne comptent plus
+    b.booth = [{ ...booth("LIBM", { nom: "Church défaut", debut: "2026-10-01" }), parDefaut: true }];
+    const r = (await appel("programme").expect(200)).body;
+    expect(r.actuel).toEqual({
+      code: "LIBM", origine: "booth", nom: "Church défaut", parDefaut: true, version: 0, publieLe: null, status: "complete",
+      jusqua: "2026-11-20T20:00:00.000+01:00",
+    });
+    // Il n'est pas un créneau : jamais dans les prochains
+    expect(r.prochains.map((p: { code: string }) => p.code)).toEqual(["RBRO", "RNOE"]);
+
+    // Pendant un événement programmé : c'est lui qui tourne
+    b.evenements.push(evenement("RHAL", { nom: "Halloween", debut: "2026-11-12", fin: "2026-11-14" }));
+    await rangerZip("RHAL", 1, ZIP);
+    const r2 = (await appel("programme").expect(200)).body;
+    vi.useRealTimers();
+    expect(r2.actuel).toMatchObject({ code: "RHAL", origine: "regie", parDefaut: false });
+  });
+
+  it("sur mesure : la version de son zip ; zip à redéposer : le par défaut de la Régie reprend", async () => {
+    b.evenements = b.evenements.filter((e) => e.code !== "RHAL");
+    b.booth = [{ ...booth("LIBM", { nom: "Church défaut", debut: "2026-11-28" }), parDefaut: true }];
+    b.zips = [await zipBooth("LIBM", { version: 1 })];
+    const r = (await appel("programme").expect(200)).body;
+    expect(r.actuel).toMatchObject({ code: "LIBM", origine: "booth", parDefaut: true, version: 1, status: "complete" });
+    // La borne obtient son zip comme pour un créneau
+    expect((await appel("statut", { code: "LIBM" }).expect(200)).body).toMatchObject({ status: "complete", version: 1 });
+
+    await supprimer(cheminZipBooth("LIBM", 1));
+    const r2 = (await appel("programme").expect(200)).body;
+    vi.useRealTimers();
+    expect(r2.actuel).toMatchObject({ code: "RDEF", origine: "regie", parDefaut: true });
+  });
+});
+
 describe("versions et installations", () => {
   it("version publiée de chaque code ; un code d'un autre lieu ou inconnu : unknown", async () => {
     const r = (await appel("versions", { codes: ["rdef", "RNOE", "RAUT", "RZZZ", "RBRO"] }).expect(200)).body;

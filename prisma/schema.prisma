@@ -1951,6 +1951,9 @@ model EvenementBooth {
   dateFin    DateTime @map("date_fin") @db.Date
   heureDebut String?  @map("heure_debut") @db.VarChar(5)
   heureFin   String?  @map("heure_fin") @db.VarChar(5)
+  // Événement par défaut du lieu (30/11/2026) : tourne hors programmation, à la place du par défaut de la Régie ; ses
+  // dates ne comptent plus. Un seul par lieu (index unique partiel, dans la migration).
+  parDefaut  Boolean  @default(false) @map("par_defaut")
   creeParId  Int?     @map("cree_par_id")
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)

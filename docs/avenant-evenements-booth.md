@@ -58,10 +58,16 @@ défaut d'un lieu remplacerait l'événement permanent de la Régie, donc ses ve
 un besoin réel ? Si oui, dites-le nous : c'est un réglage de plus sur le lieu, et le programme renverrait alors un
 `actuel` booth avec `parDefaut: true`.
 
+**Réponse du 30/11/2026 : oui, le besoin est réel** (un événement booth sur mesure doit pouvoir être le par défaut d'un
+lieu). Livré dans la Régie : menu ⋯ d'un créneau booth › « Utiliser comme événement par défaut ». Le programme renvoie
+alors cet événement dans `actuel` avec `origine: "booth"` et `parDefaut: true` (contrat v1.4, section « Événement booth
+par défaut » de `docs/mise-a-jour-evenements-bornes.md`). L'événement par défaut de la Régie reste en réserve et
+reprend dès que le booth n'est plus le par défaut.
+
 ## 5. Récapitulatif
 
 | Sujet | Qui | État |
 |---|---|---|
 | Programmation d'un code booth sur un créneau, `origine` dans le programme, `version: 0` acceptée | Régie | **livré** (API et front, contrat v1.2) |
 | Chargement par booth d'un créneau `origine: "booth"`, signalement `INSTALLE`/`ECHEC` en version 0 | borne | à faire |
-| Booth comme événement par défaut du lieu | exploitant / borne | à confirmer (§ 4) |
+| Booth comme événement par défaut du lieu | Régie | **livré** le 30/11/2026 (contrat v1.4) ; à vérifier côté borne (§ 4) |
