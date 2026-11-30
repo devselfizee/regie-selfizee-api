@@ -66,6 +66,7 @@ const ligne = (c: CodeListe) => ({
   restant: Math.max(0, c.lot.quantite - c.utilise),
   lieu: c.lot.lieu,
   seulementLieu: c.lot.seulementLieu,
+  afficherRestant: c.lot.afficherRestant,
   expireLe: ymd(c.lot.expireLe),
   creeLe: c.lot.createdAt,
   desactiveLe: c.desactiveLe,
@@ -142,6 +143,7 @@ codesRemiseRouter.get(
         libelle: l.libelle,
         remise: libelleRemise(l),
         seulementLieu: l.seulementLieu,
+        afficherRestant: l.afficherRestant,
         expireLe: ymd(l.expireLe),
         expire: l.expireLe < aujourdhui(),
         creeLe: l.createdAt,
@@ -227,6 +229,7 @@ const corpsLot = z
     pourcentage: z.number().int().min(1).max(99).optional(),
     lieuId: z.number().int().nullable().optional(),
     seulementLieu: z.boolean().default(false),
+    afficherRestant: z.boolean().default(false),
     expireLe: z.iso.date(),
   })
   .refine((d) => d.type !== "POURCENTAGE" || d.pourcentage !== undefined, { message: "Pourcentage de remise attendu", path: ["pourcentage"] })
@@ -250,6 +253,7 @@ codesRemiseRouter.post(
         pourcentage: d.type === "POURCENTAGE" ? d.pourcentage! : null,
         lieuId: d.lieuId ?? null,
         seulementLieu: d.seulementLieu,
+        afficherRestant: d.afficherRestant,
         expireLe: new Date(`${d.expireLe}T00:00:00Z`),
         nbCodes: d.nbCodes,
         creeParId: req.utilisateur?.id ?? null,
@@ -314,8 +318,8 @@ codesRemiseRouter.post(
   requirePerm("codes_remise.edit"),
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const d = z
-      .object({ quantite: z.number().int().min(1).max(1_000_000).optional(), expireLe: z.iso.date().optional() })
-      .refine((v) => v.quantite !== undefined || v.expireLe !== undefined, "Rien à modifier")
+      .object({ quantite: z.number().int().min(1).max(1_000_000).optional(), expireLe: z.iso.date().optional(), afficherRestant: z.boolean().optional() })
+      .refine((v) => v.quantite !== undefined || v.expireLe !== undefined || v.afficherRestant !== undefined, "Rien à modifier")
       .parse(req.body);
     const lot = await prisma.lotCodesRemise.findUnique({ where: { id: Number(req.params.id) } });
     if (!lot) throw new HttpError(404, "INTROUVABLE");
@@ -330,7 +334,11 @@ codesRemiseRouter.post(
     if (d.expireLe && new Date(`${d.expireLe}T00:00:00Z`) < aujourdhui()) throw new HttpError(400, "DATE_PASSEE", "La date de fin de validité est passée");
     const maj = await prisma.lotCodesRemise.update({
       where: { id: lot.id },
-      data: { ...(d.quantite !== undefined && { quantite: d.quantite }), ...(d.expireLe && { expireLe: new Date(`${d.expireLe}T00:00:00Z`) }) },
+      data: {
+        ...(d.quantite !== undefined && { quantite: d.quantite }),
+        ...(d.expireLe && { expireLe: new Date(`${d.expireLe}T00:00:00Z`) }),
+        ...(d.afficherRestant !== undefined && { afficherRestant: d.afficherRestant }),
+      },
     });
     await prisma.auditLog.create({
       data: {
@@ -338,11 +346,11 @@ codesRemiseRouter.post(
         entite: "lot_codes_remise",
         entiteId: String(lot.id),
         action: "MODIFICATION",
-        avant: { lieuId: lot.lieuId, quantite: lot.quantite, expireLe: lot.expireLe },
-        apres: { lieuId: lot.lieuId, quantite: maj.quantite, expireLe: maj.expireLe },
+        avant: { lieuId: lot.lieuId, quantite: lot.quantite, expireLe: lot.expireLe, afficherRestant: lot.afficherRestant },
+        apres: { lieuId: lot.lieuId, quantite: maj.quantite, expireLe: maj.expireLe, afficherRestant: maj.afficherRestant },
       },
     });
-    res.json({ id: maj.id, quantite: maj.quantite, expireLe: maj.expireLe });
+    res.json({ id: maj.id, quantite: maj.quantite, expireLe: maj.expireLe, afficherRestant: maj.afficherRestant });
   })
 );
 

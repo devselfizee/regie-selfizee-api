@@ -1457,6 +1457,8 @@ model LotCodesRemise {
   // Lieu à qui les codes sont donnés ; seulementLieu : valables seulement sur ses bornes (sinon sur toutes les bornes en régie)
   lieuId        Int?       @map("lieu_id")
   seulementLieu Boolean    @default(false) @map("seulement_lieu")
+  // La borne affiche au client ce qu'il reste sur son code (pack de photos acheté), ou pas (demande de Sébastien du 27/11/2026)
+  afficherRestant Boolean  @default(false) @map("afficher_restant")
   // Dernier jour de validité (inclus, heure de Paris)
   expireLe      DateTime   @map("expire_le") @db.Date
   nbCodes       Int        @map("nb_codes")

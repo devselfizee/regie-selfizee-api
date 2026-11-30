@@ -330,11 +330,11 @@ Même authentification que les ventes (`Authorization: Bearer rgs_…`), `borne_
 Réponse `200`, code utilisable :
 
 ```json
-{ "valide": true, "code": "K7PX2", "type": "offert", "pourcentage": null, "sur": "impressions", "quantite": 4, "restant": 3, "expire_le": "2027-11-03" }
-{ "valide": true, "code": "P3RT8", "type": "pourcentage", "pourcentage": 30, "sur": "commande", "quantite": 5, "restant": 4, "expire_le": "2027-11-03" }
+{ "valide": true, "code": "K7PX2", "type": "offert", "pourcentage": null, "sur": "impressions", "quantite": 4, "restant": 3, "afficher_restant": true, "expire_le": "2027-11-03" }
+{ "valide": true, "code": "P3RT8", "type": "pourcentage", "pourcentage": 30, "sur": "commande", "quantite": 5, "restant": 4, "afficher_restant": false, "expire_le": "2027-11-03" }
 ```
 
-`type` : `offert` (impressions gratuites) ou `pourcentage` (remise de `pourcentage` % sur **toute la commande**, quel que soit le nombre d'impressions). `sur` dit ce que comptent `quantite` et `restant` : `impressions` (offertes) pour `offert`, `commande` pour `pourcentage` (nombre d'utilisations du code, une par commande). `expire_le` : dernier jour de validité, inclus (heure de Paris).
+`type` : `offert` (impressions gratuites) ou `pourcentage` (remise de `pourcentage` % sur **toute la commande**, quel que soit le nombre d'impressions). `sur` dit ce que comptent `quantite` et `restant` : `impressions` (offertes) pour `offert`, `commande` pour `pourcentage` (nombre d'utilisations du code, une par commande). `expire_le` : dernier jour de validité, inclus (heure de Paris). `afficher_restant` (30/11/2026) : `true` → la borne montre au client ce qu'il reste sur son code (« Il vous reste 87 impressions », pack de photos acheté) ; `false` → elle ne l'affiche pas. Réglé par code dans la Régie ; un champ absent vaut `false`.
 
 Réponse `200`, code refusé : `{ "valide": false, "raison": "EXPIRE", "message": "Code expiré" }`. Raisons : `INCONNU`, `DESACTIVE`, `EXPIRE`, `EPUISE` (déjà entièrement utilisé), `AUTRE_LIEU` (réservé à un autre lieu).
 

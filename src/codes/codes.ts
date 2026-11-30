@@ -58,6 +58,8 @@ export const descriptionCode = (c: CodeAvecLot, restant: number) => ({
   sur: c.lot.type === "OFFERT" ? ("impressions" as const) : ("commande" as const),
   quantite: c.lot.quantite,
   restant,
+  // La borne montre ou non au client ce qu'il reste sur son code (pack de photos acheté) : réglé sur le lot
+  afficher_restant: c.lot.afficherRestant,
   expire_le: c.lot.expireLe.toISOString().slice(0, 10),
 });
 

@@ -28,6 +28,7 @@ const lot = (l: Partial<LotCodesRemise> = {}): LotCodesRemise => ({
   pourcentage: null,
   lieuId: 10,
   seulementLieu: false,
+  afficherRestant: false,
   expireLe: new Date("2027-11-03T00:00:00Z"),
   nbCodes: 50,
   creeParId: null,
