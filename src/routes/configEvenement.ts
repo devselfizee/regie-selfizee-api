@@ -13,6 +13,7 @@ import { supprimer as supprimerFichier } from "../lib/stockage.js";
 import { illustrationsAExporter } from "../config-evenement/illustrations.js";
 import { chemins, cible, creerEvenement, evenementDe, infosLieuDe } from "../config-evenement/acces.js";
 import { requirePerm, requireAnyPerm } from "../middleware/permissions.js";
+import { aRepublier, reglagesEffectifs } from "../config-evenement/publication.js";
 
 // Fiche événement d'un lieu (CDC page souvenir § 13) : la configuration de la borne, réservée aux admins.
 // Montée sous /api/lieux, à côté des routes de la fiche lieu. Un lieu a son événement habituel et des
@@ -50,10 +51,6 @@ async function charger(lieuId: number, eid: number | null) {
 }
 type Charge = Awaited<ReturnType<typeof charger>>;
 
-/** Réglages enregistrés, avec la grille et les infos du lieu (ce que la borne recevra). */
-const reglagesEffectifs = (brut: unknown, { tarifsLieu, infosLieu }: Pick<Charge, "tarifsLieu" | "infosLieu">) =>
-  avecInfosDuLieu(avecGrilleDuLieu(reglagesSchema.parse(brut), tarifsLieu.grille), infosLieu);
-
 /** Le config.json d'un événement enregistré, d'après ses réglages et ses cadres. */
 async function configDe(charge: Charge, maintenant: Date, reglages?: Reglages) {
   const { evenement: e, horaires } = charge;
@@ -77,8 +74,9 @@ function reponse({ lieu, evenement: e, horaires, tarifsLieu, infosLieu }: Charge
     motDePasseTableau: e?.motDePasseTableau ?? null,
     version: e?.version ?? 0,
     publieeLe: e?.publieeLe ?? null,
-    // La version enregistrée diffère-t-elle de la dernière publiée ?
-    modifieDepuisPublication: e ? e.publieeLe === null || e.updatedAt > e.publieeLe : false,
+    // Ce que la borne recevrait diffère-t-il de la dernière version publiée ? La fiche, mais aussi ce qu'elle
+    // reprend du lieu : tarifs de base ou du lieu, infos et contacts, horaires (config-evenement/publication.ts)
+    modifieDepuisPublication: e ? aRepublier(e, { tarifsLieu, infosLieu, horaires }) : false,
     reglages,
     horaires,
     controles: controler(reglages, horaires.length > 0),
@@ -146,13 +144,15 @@ configEvenementRouter.get(
   voir,
   asynchrone(async (req, res) => {
     const lieuId = Number(req.params.id);
-    const [liste, { grille }] = await Promise.all([
+    const [liste, contexte] = await Promise.all([
       prisma.configEvenement.findMany({
         where: { lieuId, habituel: false },
-        select: { id: true, nom: true, code: true, reglages: true, version: true, publieeLe: true, updatedAt: true },
+        select: { id: true, nom: true, code: true, habituel: true, motDePasseTableau: true, reglages: true, version: true, publieeLe: true, updatedAt: true, configPubliee: true },
       }),
-      grilleEffective(lieuId),
+      // Tarifs, infos et horaires du lieu : ce que chaque événement en reprend
+      charger(lieuId, null),
     ]);
+    const { grille } = contexte.tarifsLieu;
     res.json(
       liste
         .map((e) => {
@@ -165,7 +165,7 @@ configEvenementRouter.get(
             tarifsHerites: r.tarifs.herite,
             // Tarifs pratiqués par l'événement (ceux du lieu s'il en hérite), affichés dans la liste
             tarifs: { paliers, palierMisEnAvant, libelleMisEnAvant, plusUnCents, numeriqueCents },
-            version: e.version, publieeLe: e.publieeLe, modifieDepuisPublication: e.publieeLe === null || e.updatedAt > e.publieeLe,
+            version: e.version, publieeLe: e.publieeLe, modifieDepuisPublication: aRepublier(e, contexte),
           };
         })
         .sort((a, b) => b.dateDebut.localeCompare(a.dateDebut))
@@ -418,7 +418,8 @@ async function zipDe(evenementId: number, lieuId: number, config: Awaited<Return
   });
 }
 
-// POST …/publier — fige le config.json (nouvelle version) et le zip chargé par la borne, si aucun contrôle ne bloque
+// POST …/publier — fige le config.json (nouvelle version) et le zip chargé par la borne, si aucun contrôle ne bloque.
+// Toujours permis, même sans rien à publier : c'est « Republier », qui donne une nouvelle version à télécharger aux bornes.
 configEvenementRouter.post(
   chemins("/publier"),
   modifier,

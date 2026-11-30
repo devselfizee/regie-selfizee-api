@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone } from "../lib/http.js";
+import { aRepublier, contextesLieux } from "../config-evenement/publication.js";
 
 // Liste de tous les événements de borne (codes R…), tous lieux confondus : super admins seulement (demande du 13/11).
 // Avec les médias reçus de PikCloud pour chacun, et les codes reçus de PikCloud qu'aucun événement ne porte.
@@ -16,7 +17,7 @@ listeEvenementsRouter.get(
       prisma.configEvenement.findMany({
         where: { lieu: { supprimeLe: null } },
         select: {
-          id: true, habituel: true, nom: true, code: true, reglages: true, version: true, publieeLe: true, updatedAt: true, createdAt: true,
+          id: true, lieuId: true, habituel: true, nom: true, code: true, motDePasseTableau: true, reglages: true, version: true, publieeLe: true, updatedAt: true, createdAt: true, configPubliee: true,
           lieu: { select: { id: true, enseigne: true, ville: true, parc: true, demo: true } },
         },
       }),
@@ -42,11 +43,15 @@ listeEvenementsRouter.get(
       ).map((r) => [r.id, Number(r.n)])
     );
 
+    // Tarifs, infos et horaires de chaque lieu : un événement est « modifié depuis » aussi quand ils ont changé
+    const contextes = await contextesLieux(evenements.map((e) => e.lieuId));
+
     res.json({
       evenements: evenements
         .map((e) => {
           const dates = ((e.reglages as { lieu?: DatesLieu } | null)?.lieu ?? {}) as DatesLieu;
           const m = parEvenement.get(e.id);
+          const contexte = contextes.get(e.lieuId);
           return {
             id: e.id,
             lieu: e.lieu,
@@ -58,7 +63,7 @@ listeEvenementsRouter.get(
             dateFin: e.habituel ? null : (dates.dateFin ?? null),
             version: e.version,
             publieeLe: e.publieeLe,
-            modifieDepuisPublication: e.publieeLe === null || e.updatedAt > e.publieeLe,
+            modifieDepuisPublication: contexte ? aRepublier(e, contexte) : e.publieeLe === null || e.updatedAt > e.publieeLe,
             creeLe: e.createdAt,
             medias: { recus: m?.nombre ?? 0, telecharges: telecharges.get(e.id) ?? 0, reliesVente: relies.get(e.id) ?? 0, dernier: m?.dernier ?? null },
           };
