@@ -12,7 +12,7 @@ import { empreinteZip, preparerZip, validerZip } from "../config-evenement/zipBo
 import { supprimer as supprimerFichier } from "../lib/stockage.js";
 import { illustrationsAExporter } from "../config-evenement/illustrations.js";
 import { chemins, cible, creerEvenement, evenementDe, infosLieuDe } from "../config-evenement/acces.js";
-import { requirePerm, requireAnyPerm } from "../middleware/permissions.js";
+import { requirePerm, requireAnyPerm, userCan } from "../middleware/permissions.js";
 import { aRepublier, reglagesEffectifs } from "../config-evenement/publication.js";
 
 // Fiche événement d'un lieu (CDC page souvenir § 13) : la configuration de la borne, réservée aux admins.
@@ -27,6 +27,27 @@ const voirInfos = requireAnyPerm("evenements.view", "lieux.communication_edit");
 const modifierInfos = requirePerm("lieux.communication_edit");
 
 const hhmm = (d: Date) => d.toISOString().slice(11, 16);
+
+/**
+ * Sans le droit evenements.tarifs_edit (accès client qui fait ses événements, demande de Sébastien du 30/11/2026) :
+ * les prix restent ceux d'avant. Le reste du bloc (codes promo, jeu, photo d'appel…) reste modifiable.
+ */
+function garderLesPrix(nouveaux: Reglages, avant: Reglages): Reglages {
+  const a = avant.tarifs;
+  return {
+    ...nouveaux,
+    tarifs: {
+      ...nouveaux.tarifs,
+      herite: a.herite,
+      paliers: a.paliers,
+      palierMisEnAvant: a.palierMisEnAvant,
+      libelleMisEnAvant: a.libelleMisEnAvant,
+      plusUnCents: a.plusUnCents,
+      numeriqueCents: a.numeriqueCents,
+      envoiPostal: { ...nouveaux.tarifs.envoiPostal, fraisCents: a.envoiPostal.fraisCents },
+    },
+  };
+}
 
 /** Cadres dessinés au studio pour cet événement (JSON Fabric, et rendu PNG pour le zip). */
 const cadresDe = (evenementId: number, avecImage = false) =>
@@ -375,8 +396,11 @@ configEvenementRouter.put(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const { lieuId, eid } = cible(req);
     const corps = z.object({ reglages: z.unknown(), nom: nomSchema.optional() }).parse(req.body);
-    const reglages = reglagesSchema.parse(corps.reglages);
-    const { evenement } = await charger(lieuId, eid);
+    const saisis = reglagesSchema.parse(corps.reglages);
+    const { evenement, lieu } = await charger(lieuId, eid);
+    const reglages = (await userCan(req, "evenements.tarifs_edit"))
+      ? saisis
+      : garderLesPrix(saisis, evenement ? reglagesSchema.parse(evenement.reglages) : reglagesParDefaut(lieu));
 
     const e = evenement
       ? await prisma.configEvenement.update({ where: { id: evenement.id }, data: { reglages, ...(!evenement.habituel && corps.nom ? { nom: corps.nom } : {}) } })
