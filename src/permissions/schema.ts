@@ -90,6 +90,11 @@ const GROUPES: Groupe[] = [
       { key: "interventions.edit", label: "Saisir les interventions sur les bornes" },
       { key: "couts.edit", label: "Saisir les coûts des bornes" },
       { key: "supervision.view", label: "Voir l'état en direct des bornes (monitoring, papier)" },
+      {
+        key: "mqtt.manage",
+        label: "Gérer les comptes MQTT des bornes",
+        description: "Créer le compte MQTT d'une borne, de son agent ou de son routeur, réinitialiser son mot de passe, le désactiver. Le mot de passe n'est affiché qu'une fois.",
+      },
       { key: "imports.manage", label: "Consulter et traiter les envois des bornes", description: "Journal des bornes, erreurs d'import, rejouer un lot." },
     ],
   },
@@ -176,7 +181,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 8, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 9, groups: GROUPES };
 }
 
 /** Toutes les clés du schéma (contrôle des fautes de frappe dans les tests) */

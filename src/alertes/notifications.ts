@@ -7,6 +7,9 @@ import { envoyerEmail, envoyerSms } from "../lib/envoi.js";
 // sans identifiants, les envois sont seulement journalisés.
 
 export const LIBELLES: Record<TypeAlerte, string> = {
+  // MQTT (document de Sébastien du 30/11/2026)
+  APPAREIL_HORS_LIGNE: "Borne hors ligne",
+  APPLI_PLANTE_EN_BOUCLE: "Appli qui plante en boucle",
   BAISSE_CA: "Baisse de CA",
   ZERO_VENTE: "Zéro vente inhabituel",
   BORNE_MUETTE: "Borne muette",

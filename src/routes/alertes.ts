@@ -11,7 +11,8 @@ import { requirePerm, requireAnyPerm, userCan } from "../middleware/permissions.
 
 export const alertesRouter = Router();
 
-const TECHNIQUES: TypeAlerte[] = ["BORNE_MUETTE", "ZERO_VENTE", "TAUX_REFUS", "CONSOMMABLES", "BORNE_NON_AFFECTEE"];
+// APPAREIL_HORS_LIGNE, APPLI_PLANTE_EN_BOUCLE : remontées MQTT (document de Sébastien du 30/11/2026)
+const TECHNIQUES: TypeAlerte[] = ["BORNE_MUETTE", "ZERO_VENTE", "TAUX_REFUS", "CONSOMMABLES", "BORNE_NON_AFFECTEE", "APPAREIL_HORS_LIGNE", "APPLI_PLANTE_EN_BOUCLE"];
 const COMMERCIALES: TypeAlerte[] = ["BAISSE_CA", "ZERO_VENTE", "PIC_SUSPECT", "VENTE_HORS_HORAIRES", "TAUX_REFUS"];
 
 // Alertes d'un lieu ou d'une borne supprimés (super admin, 13/11) : plus affichées ni comptées

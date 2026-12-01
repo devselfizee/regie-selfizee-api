@@ -28,6 +28,7 @@ import { codesRemiseRouter } from "./routes/codesRemise.js";
 import { cartesLieuRouter } from "./routes/cartesLieu.js";
 import { privatisationsRouter } from "./routes/privatisations.js";
 import { supervisionRouter } from "./routes/supervision.js";
+import { mqttBornesRouter, mqttRouter } from "./routes/mqtt.js";
 import { calendrierMarketingRouter } from "./routes/calendrierMarketing.js";
 import { concurrentsRouter } from "./routes/concurrents.js";
 import { demoRouter } from "./routes/demo.js";
@@ -212,6 +213,9 @@ export function creerApp() {
   app.use("/api/cartes-lieu", requirePerm("cartes_lieu.view"), cartesLieuRouter);
   app.use("/api/privatisations", requirePerm("ventes.view"), privatisationsRouter);
   app.use("/api/supervision", requirePerm("supervision.view"), supervisionRouter);
+  // MQTT : état en direct et comptes des appareils (document de Sébastien du 30/11/2026)
+  app.use("/api/bornes", requirePerm("bornes.view"), mqttBornesRouter);
+  app.use("/api/mqtt", mqttRouter);
   app.use("/api/calendrier-marketing", calendrierMarketingRouter);
   app.use("/api/concurrents", requirePerm("prospects.view"), concurrentsRouter);
   app.use("/api/demo", requirePerm("demo.manage"), demoRouter);
