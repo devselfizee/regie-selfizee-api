@@ -2,7 +2,7 @@
 
 Régie Selfizee · v1.0 du 01/12/2026 · d'après « Broker MQTT Selfizee — mise en place » (Sébastien, 30/11/2026)
 
-Ce document s'adresse à l'équipe borne. Il décrit ce que la borne (l'application Selfizee) et son **agent** (le
+Ce document s'adresse à Sébastien (logiciel des bornes). Il décrit ce que la borne (l'application Selfizee) et son **agent** (le
 service Windows) publient sur notre broker MQTT, et ce que la Régie en fait.
 
 **Cette version ne contient pas encore les commandes** (relancer l'appli, redémarrer Windows, mode atelier…). Elles
