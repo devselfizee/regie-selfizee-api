@@ -11,6 +11,14 @@ const REALM = () => (process.env.KEYCLOAK_REGIE_REALM || "").trim();
 // Client public du front dans le realm « regie » : le lien de l'invitation ramène sur la Régie
 const CLIENT_FRONT = () => (process.env.KEYCLOAK_REGIE_FRONT_CLIENT_ID || "regie-selfizee").trim();
 const APP_URL = () => (process.env.APP_URL ?? "").trim().replace(/\/+$/, "");
+// Adresse réservée aux clients (02/12/2026, ex. https://regie-client.orkessidev.com) : le lien de l'invitation y ramène
+const APP_URL_CLIENTS = () => (process.env.APP_URL_CLIENTS ?? "").trim().replace(/\/+$/, "");
+
+/** Retour après l'invitation : l'adresse des clients si elle existe, sinon l'adresse commune avec ?compte=client */
+export function retourInvitation(): string | null {
+  if (APP_URL_CLIENTS()) return `${APP_URL_CLIENTS()}/`;
+  return APP_URL() ? `${APP_URL()}/?compte=client` : null;
+}
 const ACTIONS = ["UPDATE_PASSWORD", "VERIFY_EMAIL"];
 // Validité du lien d'invitation : 7 jours
 const DUREE_INVITATION_S = 7 * 86_400;
@@ -60,7 +68,7 @@ export async function creerCompte(c: { email: string; prenom: string; nom: strin
 
 /** Envoie (ou renvoie) l'e-mail d'invitation : choix du mot de passe et confirmation de l'adresse */
 export async function envoyerInvitation(keycloakId: string): Promise<void> {
-  const q = new URLSearchParams({ client_id: CLIENT_FRONT(), lifespan: String(DUREE_INVITATION_S), ...(APP_URL() ? { redirect_uri: `${APP_URL()}/?compte=client` } : {}) });
+  const q = new URLSearchParams({ client_id: CLIENT_FRONT(), lifespan: String(DUREE_INVITATION_S), ...(retourInvitation() ? { redirect_uri: retourInvitation()! } : {}) });
   const r = await appel(`/users/${encodeURIComponent(keycloakId)}/execute-actions-email?${q}`, { method: "PUT", body: JSON.stringify(ACTIONS) });
   if (!r.ok) await echec(r, "envoi de l'invitation");
 }

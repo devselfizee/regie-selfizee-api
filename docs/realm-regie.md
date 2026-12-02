@@ -40,7 +40,7 @@ Le front s'y connecte quand l'e-mail tapé à l'accueil a un compte client actif
 | Client ID | `regie-selfizee` |
 | Client authentication | **off** (client public) |
 | Standard flow | on ; Direct access grants : off |
-| Valid redirect URIs | `https://regie-selfizee.orkessidev.com/*` (DEV), l'URL PROD du front `/*` |
+| Valid redirect URIs | l'adresse des clients `/*` : `https://regie-client.orkessidev.com/*` (DEV), `https://regie-client.<domaine prod>/*` ; et, tant que d'anciennes invitations circulent, l'adresse commune `/*` (`https://regie-selfizee.orkessidev.com/*`) |
 | Web origins | les mêmes domaines (sans `/*`) |
 | PKCE | `S256` (*Advanced → Proof Key for Code Exchange*) |
 | Client scopes par défaut | `email`, `profile` (l'API a besoin de l'e-mail dans le jeton) |
@@ -124,19 +124,33 @@ compte client, par Selfizee comme par un client admin).
 | `KONITYS_DROITS_CLIENT_ID` | `regie-droits` |
 | `KONITYS_DROITS_CLIENT_SECRET` | secret du client `regie-droits` |
 | `REGIE_PROFILS_CLIENTS` | ids des profils clients, séparés par des virgules |
-| `APP_URL` | déjà posée : URL du front (retour après l'invitation) |
+| `APP_URL` | déjà posée : URL du front des salariés |
+| `APP_URL_CLIENTS` | adresse des clients, ex. `https://regie-client.orkessidev.com` : le lien de l'invitation y ramène (vide : `APP_URL/?compte=client`) |
+| `CORS_ORIGIN` | ajouter l'adresse des clients aux origines déjà listées (séparées par des virgules) |
 
 ### Front (build)
 | Variable | Valeur |
 |---|---|
 | `NEXT_PUBLIC_KEYCLOAK_REGIE_REALM` | `regie` (vide : l'accueil envoie tout le monde vers la connexion salarié) |
+| `NEXT_PUBLIC_DOMAINE_CLIENTS` | domaine des clients, ex. `regie-client.orkessidev.com` : sur ce domaine, connexion client directe ; sur l'autre, connexion salarié directe. Vide : une seule adresse, l'accueil demande l'e-mail |
+
+### Deux adresses (02/12/2026)
+Le même front répond sur deux domaines : `regie-selfizee.…` pour les salariés (realm `konitys`) et `regie-client.…`
+pour les clients (realm `regie`), sans écran « e-mail ». Pour l'ajouter sur un environnement :
+1. DNS (Cloudflare) : `regie-client` → même cible que le front des salariés.
+2. Coolify, front Régie : ajouter `https://regie-client.<domaine>` au champ *Domains* (séparé par une virgule), poser
+   `NEXT_PUBLIC_DOMAINE_CLIENTS`, puis **redéployer** (variable de build).
+3. Keycloak, client `regie-selfizee` du realm `regie` : *Valid redirect URIs* et *Web origins* (ci-dessus).
+4. Coolify, API Régie : `APP_URL_CLIENTS` et `CORS_ORIGIN`, puis redéployer.
+
+Une ancienne invitation (`/?compte=client` sur l'adresse des salariés) est renvoyée vers l'adresse des clients.
 
 ---
 
 ## 4. Recette (DEV)
 1. *Entreprises* → nouvelle entreprise, deux lieux.
 2. Nouveau compte (profil « Client régie – admin »), e-mail d'invitation reçu, mot de passe choisi.
-3. Page d'accueil → e-mail du client → connexion client : seuls les deux lieux, seules les pages du profil.
+3. Adresse des clients (ou, avec une seule adresse, page d'accueil → e-mail du client) → connexion client : seuls les deux lieux, seules les pages du profil.
 4. Avec ce compte, ouvrir une autre app Konitys : refus (pas de session `konitys`).
 5. *Mon entreprise* → inviter un collègue limité à un lieu ; il ne voit que ce lieu.
 6. Désactiver l'entreprise : plus aucun de ses comptes n'entre.
