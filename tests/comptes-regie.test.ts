@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Request } from "express";
 import { realmDeLEmetteur } from "../src/middleware/auth.js";
-import { estAdminPlateforme, peutVoirTout, userCan } from "../src/middleware/permissions.js";
+import { estAdminPlateforme, fusionDroits, peutVoirTout, userCan } from "../src/middleware/permissions.js";
 import { droitsDuProfil, grantsRegie, libellesDe, lireDroitsDuProfil, profilApporteur, profilsClientsAutorises, viderCacheProfils } from "../src/permissions/droitsProfils.js";
 import { peutEtreApporteur } from "../src/routes/apporteurs.js";
 import { compteRegieAdmis, lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
@@ -151,10 +151,9 @@ describe("apporteurs d'affaires dans le realm « regie » (03/12/2026)", () => {
       if (avant === undefined) delete process.env.REGIE_PROFIL_APPORTEUR;
       else process.env.REGIE_PROFIL_APPORTEUR = avant;
     });
-    it("jamais un compte client d'une entreprise", () => {
+    it("apporteur invité ou compte Konitys ; pas un compte régie sans entreprise d'un autre profil", () => {
       process.env.REGIE_PROFIL_APPORTEUR = "40";
       expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 40 })).toBe(true);
-      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: 3, profilId: 40 })).toBe(false);
       expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 12 })).toBe(false);
       expect(peutEtreApporteur({ compte: "KONITYS", entrepriseId: null, profilId: null })).toBe(true); // anciens apporteurs
     });
@@ -170,5 +169,25 @@ describe("apporteurs d'affaires dans le realm « regie » (03/12/2026)", () => {
       expect(profilApporteur("abc")).toBeNull();
       expect(profilApporteur(undefined)).toBeNull();
     });
+  });
+});
+
+describe("client qui est aussi apporteur (03/12/2026)", () => {
+  it("les droits de ses profils s'additionnent ; un profil illisible n'ajoute rien", () => {
+    expect(fusionDroits([{ "app.access": true, "ventes.view": true, "pages.mes_apports.view": false }, { "pages.mes_apports.view": true, "apporteurs.view_own": true }])).toEqual({
+      "app.access": true, "ventes.view": true, "pages.mes_apports.view": true, "apporteurs.view_own": true,
+    });
+    expect(fusionDroits([{ "app.access": true }, null])).toEqual({ "app.access": true });
+    expect(fusionDroits([])).toEqual({});
+  });
+  it("un client d'entreprise peut être apporteur une fois le profil apporteur configuré", () => {
+    const avant = process.env.REGIE_PROFIL_APPORTEUR;
+    process.env.REGIE_PROFIL_APPORTEUR = "40";
+    try {
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: 3, profilId: 12 })).toBe(true);
+    } finally {
+      if (avant === undefined) delete process.env.REGIE_PROFIL_APPORTEUR;
+      else process.env.REGIE_PROFIL_APPORTEUR = avant;
+    }
   });
 });

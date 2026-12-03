@@ -20,6 +20,8 @@ export interface UtilisateurRequest extends AuthRequest {
     entrepriseId?: number | null;
     /** Compte régie : profil de l'Admin Panel qui fait ses droits */
     profilId?: number | null;
+    /** Compte régie : profils ajoutés au sien (client qui est aussi apporteur : le profil apporteur, 03/12/2026) */
+    profilsEnPlus?: number[];
   };
 }
 
@@ -225,6 +227,17 @@ export function compteRegieAdmis(
   return apporteur !== null && u.profilId === apporteur;
 }
 
+/**
+ * Client d'une entreprise qui est aussi apporteur d'affaires (03/12/2026) : tant qu'il a au moins un lieu d'apport, les
+ * droits du profil apporteur s'ajoutent à ceux de son profil client (« Mes apports » en plus de ses lieux).
+ */
+async function profilsEnPlusRegie(u: { id: number; entrepriseId: number | null; profilId: number | null }): Promise<number[]> {
+  const p = profilApporteur();
+  if (!p || u.entrepriseId === null || u.profilId === p) return [];
+  const apports = await prisma.apporteurLieu.count({ where: { userId: u.id, lieu: { supprimeLe: null } } });
+  return apports ? [p] : [];
+}
+
 const REFUS_REGIE = {
   error: "ACCES_NON_ACCORDE",
   message: "Votre compte client n'a pas (ou plus) accès à la Régie. Contactez l'administrateur de votre entreprise ou Selfizee.",
@@ -258,7 +271,8 @@ async function compteRegie(req: UtilisateurRequest, res: Response, next: NextFun
     }
   }
   const { entreprise, accesLieux, ...reste } = u;
-  req.utilisateur = { ...reste, voitTousLieux: false, lieuIds: entreprise ? lieuxDuCompteRegie(accesLieux.map((a) => a.lieuId), entreprise.lieux.map((l) => l.id)) : [] };
+  const profilsEnPlus = await profilsEnPlusRegie(u);
+  req.utilisateur = { ...reste, profilsEnPlus, voitTousLieux: false, lieuIds: entreprise ? lieuxDuCompteRegie(accesLieux.map((a) => a.lieuId), entreprise.lieux.map((l) => l.id)) : [] };
   next();
 }
 

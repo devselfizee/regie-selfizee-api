@@ -79,9 +79,18 @@ export async function getMe(token: string): Promise<DroitsMoi | null> {
  * /me. Refus par défaut : sans profil ou sans réponse, aucun droit ; jamais admin ; contrôle toujours actif.
  */
 async function moiRegie(req: Request): Promise<DroitsMoi> {
-  const profilId = (req as Request & { utilisateur?: { profilId?: number | null } }).utilisateur?.profilId;
-  const droits = profilId ? await droitsDuProfil(profilId) : null;
-  return { apps: { [APP_KEY]: droits ?? {} }, enforcement: { globally_enabled: true }, profiles: profilId ? [profilId] : [] };
+  const u = (req as Request & { utilisateur?: { profilId?: number | null; profilsEnPlus?: number[] } }).utilisateur;
+  const profils = u?.profilId ? [u.profilId, ...(u.profilsEnPlus ?? []).filter((p) => p !== u.profilId)] : [];
+  // Plusieurs profils (client et apporteur) : un droit accordé par l'un d'eux est accordé ; un profil illisible n'ajoute rien
+  const droits = fusionDroits(await Promise.all(profils.map((p) => droitsDuProfil(p))));
+  return { apps: { [APP_KEY]: droits }, enforcement: { globally_enabled: true }, profiles: profils };
+}
+
+/** Réunion des droits de plusieurs profils (null : profil illisible, ignoré) */
+export function fusionDroits(listes: (Record<string, boolean> | null)[]): Record<string, boolean> {
+  const res: Record<string, boolean> = {};
+  for (const d of listes) for (const [k, v] of Object.entries(d ?? {})) if (v === true) res[k] = true;
+  return res;
 }
 
 /** Pourquoi un compte client n'a pas accès à la Régie : affiché sur l'écran « Accès non accordé » */

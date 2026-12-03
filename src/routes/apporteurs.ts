@@ -25,14 +25,15 @@ const selectRegle = {
 const selectApporteur = { id: true, email: true, nom: true, prenom: true, isActive: true, keycloakSub: true, compte: true, invitationEnvoyeeLe: true } as const;
 
 /**
- * Qui peut être apporteur : avec REGIE_PROFIL_APPORTEUR (03/12/2026), les comptes apporteurs du realm « regie » invités
- * depuis cette page ; sans lui (pas encore configuré), les comptes Konitys comme avant. Jamais un compte client d'une
- * entreprise : ses lieux d'apport ne s'afficheraient nulle part.
+ * Qui peut être apporteur : avec REGIE_PROFIL_APPORTEUR (03/12/2026), les comptes du realm « regie » : apporteurs invités
+ * depuis cette page, et clients d'une entreprise (le profil apporteur s'ajoute alors au leur) ; sans lui (pas encore
+ * configuré), les comptes Konitys comme avant (un client n'aurait pas « Mes apports »).
  */
 export function peutEtreApporteur(u: { compte: "KONITYS" | "REGIE"; entrepriseId: number | null; profilId: number | null }): boolean {
   const p = profilApporteur();
   if (!p) return u.compte === "KONITYS";
-  return u.compte === "REGIE" ? u.entrepriseId === null && u.profilId === p : true; // comptes Konitys déjà apporteurs : tolérés
+  // Compte régie : apporteur invité, ou client d'une entreprise qui est aussi apporteur ; comptes Konitys déjà apporteurs : tolérés
+  return u.compte === "REGIE" ? u.entrepriseId !== null || u.profilId === p : true;
 }
 
 /** Ventes d'un lieu par mois (agg_jour), entre deux jours inclus ; clé `${lieuId}:${YYYY-MM}` */
@@ -123,7 +124,16 @@ apporteursRouter.get(
   "/candidats",
   gerer,
   asynchrone(async (_req, res) => {
-    if (profilApporteur()) return res.json((await listerApporteurs()).filter((a) => a.isActive).map(({ id, email, nom, prenom }) => ({ id, email, nom, prenom })));
+    if (profilApporteur()) {
+      // Apporteurs invités, puis clients des entreprises (avec le nom de leur entreprise pour les reconnaître)
+      const apporteurs = (await listerApporteurs()).filter((a) => a.isActive).map(({ id, email, nom, prenom }) => ({ id, email, nom, prenom, entreprise: null as string | null }));
+      const clients = await prisma.user.findMany({
+        where: { compte: "REGIE", isActive: true, entrepriseId: { not: null }, entreprise: { actif: true } },
+        select: { id: true, email: true, nom: true, prenom: true, entreprise: { select: { nom: true } } },
+        orderBy: [{ nom: "asc" }, { prenom: "asc" }],
+      });
+      return res.json([...apporteurs, ...clients.map(({ entreprise, ...c }) => ({ ...c, entreprise: entreprise?.nom ?? null }))]);
+    }
     res.json(await prisma.user.findMany({ where: { isActive: true, compte: "KONITYS" }, select: { id: true, email: true, nom: true, prenom: true }, orderBy: [{ nom: "asc" }, { prenom: "asc" }] }));
   })
 );

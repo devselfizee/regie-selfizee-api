@@ -157,7 +157,7 @@ export async function creerCompteApporteur(d: { email: string; prenom: string; n
   const email = d.email.trim().toLowerCase();
   const existant = await prisma.user.findUnique({ where: { compte_email: { compte: "REGIE", email } }, select: { entrepriseId: true } });
   if (existant) {
-    throw new HttpError(409, "COMPTE_EXISTANT", existant.entrepriseId ? "Cette adresse a déjà un compte client dans une entreprise : utilisez une autre adresse." : "Cet apporteur a déjà un compte.");
+    throw new HttpError(409, "COMPTE_EXISTANT", existant.entrepriseId ? "Cette adresse a déjà un compte client : inutile de l'inviter, choisissez-la directement dans « Rattacher un apporteur à un lieu »." : "Cet apporteur a déjà un compte.");
   }
   const keycloakSub = await creerCompte({ email, prenom: d.prenom.trim(), nom: d.nom.trim() });
   const compte = await prisma.user.create({

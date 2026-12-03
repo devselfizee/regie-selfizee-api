@@ -115,6 +115,8 @@ compte client, par Selfizee comme par un client admin).
 son id dans `REGIE_PROFIL_APPORTEUR` (pas dans `REGIE_PROFILS_CLIENTS`). La page Apporteurs propose alors « Inviter un
 apporteur » ; un compte régie sans entreprise n'entre qu'avec ce profil. Sans cette variable, rien ne change : les
 apporteurs restent des comptes Konitys.
+Un **client** d'une entreprise peut aussi être apporteur : on le choisit directement dans « Rattacher un apporteur à un
+lieu ». Tant qu'il a au moins un lieu d'apport, les droits du profil apporteur s'ajoutent à ceux de son profil client.
 
 ---
 
