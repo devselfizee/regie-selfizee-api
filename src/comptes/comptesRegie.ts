@@ -5,7 +5,7 @@
 import { prisma } from "../lib/prisma.js";
 import { HttpError } from "../lib/http.js";
 import { activerCompte, creerCompte, envoyerInvitation } from "../lib/keycloakRegie.js";
-import { libellesProfilsService, profilsClientsAutorises } from "../permissions/droitsProfils.js";
+import { libellesProfilsService, profilApporteur, profilsClientsAutorises } from "../permissions/droitsProfils.js";
 
 export const selectCompte = {
   id: true, email: true, nom: true, prenom: true, isActive: true, profilId: true, keycloakSub: true, invitationEnvoyeeLe: true, createdAt: true,
@@ -127,3 +127,63 @@ export async function modifierCompteClient(entrepriseId: number, id: number, p: 
 /** Lieux de l'entreprise (pour cocher ceux d'un compte) */
 export const lieuxEntreprise = (entrepriseId: number) =>
   prisma.lieu.findMany({ where: { entrepriseId, supprimeLe: null }, select: { id: true, enseigne: true, ville: true }, orderBy: { enseigne: "asc" } });
+
+// ─── Apporteurs d'affaires (03/12/2026) ────────────────────────────────────────────────────────────────────────────
+// Comptes du realm « regie » sans entreprise, avec le profil REGIE_PROFIL_APPORTEUR : ils ne voient que « Mes apports ».
+// Invités depuis la page Apporteurs, comme un client.
+
+const whereApporteur = (profilId: number) => ({ compte: "REGIE" as const, entrepriseId: null, profilId });
+
+function profilApporteurRequis(): number {
+  const p = profilApporteur();
+  if (!p) throw new HttpError(503, "PROFIL_APPORTEUR_NON_CONFIGURE", "Le profil des apporteurs n'est pas configuré (REGIE_PROFIL_APPORTEUR).");
+  return p;
+}
+
+/** Comptes apporteurs (pour les choisir dans la page Apporteurs) */
+export async function listerApporteurs() {
+  const p = profilApporteur();
+  if (!p) return [];
+  return prisma.user.findMany({
+    where: whereApporteur(p),
+    orderBy: [{ isActive: "desc" }, { nom: "asc" }, { prenom: "asc" }],
+    select: { id: true, email: true, nom: true, prenom: true, isActive: true, invitationEnvoyeeLe: true },
+  });
+}
+
+/** Crée le compte apporteur (Régie + Keycloak) et envoie l'invitation */
+export async function creerCompteApporteur(d: { email: string; prenom: string; nom: string }) {
+  const profilId = profilApporteurRequis();
+  const email = d.email.trim().toLowerCase();
+  const existant = await prisma.user.findUnique({ where: { compte_email: { compte: "REGIE", email } }, select: { entrepriseId: true } });
+  if (existant) {
+    throw new HttpError(409, "COMPTE_EXISTANT", existant.entrepriseId ? "Cette adresse a déjà un compte client dans une entreprise : utilisez une autre adresse." : "Cet apporteur a déjà un compte.");
+  }
+  const keycloakSub = await creerCompte({ email, prenom: d.prenom.trim(), nom: d.nom.trim() });
+  const compte = await prisma.user.create({
+    data: { compte: "REGIE", email, prenom: d.prenom.trim(), nom: d.nom.trim(), keycloakSub, entrepriseId: null, profilId, role: "PARTENAIRE" },
+    select: { id: true },
+  });
+  await inviter(compte.id, keycloakSub);
+  return compte.id;
+}
+
+async function compteApporteur(id: number) {
+  const c = await prisma.user.findFirst({ where: { id, ...whereApporteur(profilApporteurRequis()) }, select: { id: true, keycloakSub: true, isActive: true } });
+  if (!c) throw new HttpError(404, "INTROUVABLE");
+  return c;
+}
+
+export async function renvoyerInvitationApporteur(id: number) {
+  const c = await compteApporteur(id);
+  if (!c.keycloakSub) throw new HttpError(400, "COMPTE_SANS_KEYCLOAK", "Ce compte n'a pas de compte Keycloak.");
+  if (!c.isActive) throw new HttpError(400, "COMPTE_DESACTIVE", "Réactivez le compte avant de renvoyer l'invitation.");
+  await inviter(c.id, c.keycloakSub);
+}
+
+/** Active ou désactive le compte apporteur (ses règles et son historique restent) */
+export async function activerApporteur(id: number, actif: boolean) {
+  const c = await compteApporteur(id);
+  if (actif !== c.isActive && c.keycloakSub) await activerCompte(c.keycloakSub, actif);
+  await prisma.user.update({ where: { id }, data: { isActive: actif } });
+}

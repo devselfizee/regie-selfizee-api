@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Request } from "express";
 import { realmDeLEmetteur } from "../src/middleware/auth.js";
 import { estAdminPlateforme, peutVoirTout, userCan } from "../src/middleware/permissions.js";
-import { droitsDuProfil, grantsRegie, libellesDe, lireDroitsDuProfil, profilsClientsAutorises, viderCacheProfils } from "../src/permissions/droitsProfils.js";
-import { lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
+import { droitsDuProfil, grantsRegie, libellesDe, lireDroitsDuProfil, profilApporteur, profilsClientsAutorises, viderCacheProfils } from "../src/permissions/droitsProfils.js";
+import { peutEtreApporteur } from "../src/routes/apporteurs.js";
+import { compteRegieAdmis, lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
 import { utilisateurSuperAdmin } from "../src/lib/superAdmin.js";
 import { sorteConnexion } from "../src/routes/connexion.js";
 
@@ -128,5 +129,46 @@ describe("accueil : connexion d'après l'e-mail", () => {
     expect(sorteConnexion({ clientsActifs: true, client: true, salarie: true })).toBe("choix");
     expect(sorteConnexion({ clientsActifs: true, client: false, salarie: false })).toBe("salarie");
     expect(sorteConnexion({ clientsActifs: false, client: true, salarie: false })).toBe("salarie");
+  });
+});
+
+describe("apporteurs d'affaires dans le realm « regie » (03/12/2026)", () => {
+  const base = { isActive: true, entrepriseId: null, profilId: 40, entreprise: null };
+  it("un compte régie sans entreprise n'entre qu'avec le profil apporteur", () => {
+    expect(compteRegieAdmis(base, 40)).toBe(true);
+    expect(compteRegieAdmis({ ...base, profilId: 12 }, 40)).toBe(false);
+    expect(compteRegieAdmis({ ...base, profilId: null }, 40)).toBe(false);
+    expect(compteRegieAdmis(base, null)).toBe(false); // profil apporteur non configuré
+    expect(compteRegieAdmis({ ...base, isActive: false }, 40)).toBe(false);
+  });
+  it("un compte d'entreprise suit son entreprise, même avec le profil apporteur", () => {
+    expect(compteRegieAdmis({ ...base, entrepriseId: 3, entreprise: { actif: true } }, 40)).toBe(true);
+    expect(compteRegieAdmis({ ...base, entrepriseId: 3, entreprise: { actif: false } }, 40)).toBe(false);
+  });
+  describe("qui peut être apporteur", () => {
+    const avant = process.env.REGIE_PROFIL_APPORTEUR;
+    afterEach(() => {
+      if (avant === undefined) delete process.env.REGIE_PROFIL_APPORTEUR;
+      else process.env.REGIE_PROFIL_APPORTEUR = avant;
+    });
+    it("jamais un compte client d'une entreprise", () => {
+      process.env.REGIE_PROFIL_APPORTEUR = "40";
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 40 })).toBe(true);
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: 3, profilId: 40 })).toBe(false);
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 12 })).toBe(false);
+      expect(peutEtreApporteur({ compte: "KONITYS", entrepriseId: null, profilId: null })).toBe(true); // anciens apporteurs
+    });
+    it("sans profil apporteur configuré : les comptes Konitys seulement, comme avant", () => {
+      delete process.env.REGIE_PROFIL_APPORTEUR;
+      expect(peutEtreApporteur({ compte: "KONITYS", entrepriseId: null, profilId: null })).toBe(true);
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 40 })).toBe(false);
+    });
+    it("REGIE_PROFIL_APPORTEUR : un id, sinon rien", () => {
+      expect(profilApporteur("40")).toBe(40);
+      expect(profilApporteur(" 7 ")).toBe(7);
+      expect(profilApporteur("")).toBeNull();
+      expect(profilApporteur("abc")).toBeNull();
+      expect(profilApporteur(undefined)).toBeNull();
+    });
   });
 });

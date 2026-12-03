@@ -1,6 +1,7 @@
 import type { NextFunction, Response } from "express";
 import type { User } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
+import { profilApporteur } from "../permissions/droitsProfils.js";
 import { HttpError } from "../lib/http.js";
 import type { AuthRequest } from "./auth.js";
 import { peutVoirTout, profilsDuJeton } from "./permissions.js";
@@ -211,6 +212,19 @@ export function lieuxDuCompteRegie(cochés: number[], lieuxEntreprise: number[])
   return cochés.length ? cochés.filter((id) => entreprise.has(id)) : [...entreprise];
 }
 
+/**
+ * Compte régie admis : actif, et dans une entreprise active ; ou apporteur d'affaires (03/12/2026) : sans entreprise,
+ * avec le profil REGIE_PROFIL_APPORTEUR. Tout le reste est refusé.
+ */
+export function compteRegieAdmis(
+  u: { isActive: boolean; entrepriseId: number | null; profilId: number | null; entreprise: { actif: boolean } | null },
+  apporteur = profilApporteur()
+): boolean {
+  if (!u.isActive) return false;
+  if (u.entrepriseId !== null) return Boolean(u.entreprise?.actif);
+  return apporteur !== null && u.profilId === apporteur;
+}
+
 const REFUS_REGIE = {
   error: "ACCES_NON_ACCORDE",
   message: "Votre compte client n'a pas (ou plus) accès à la Régie. Contactez l'administrateur de votre entreprise ou Selfizee.",
@@ -232,7 +246,7 @@ async function compteRegie(req: UtilisateurRequest, res: Response, next: NextFun
     if (u && sub && !u.keycloakSub) u = await prisma.user.update({ where: { id: u.id }, data: { keycloakSub: sub }, select });
     else if (u && sub && u.keycloakSub !== sub) u = null; // e-mail déjà rattaché à un autre compte Keycloak
   }
-  if (!u || !u.isActive || !u.entreprise?.actif) {
+  if (!u || !compteRegieAdmis(u)) {
     console.warn(`Accès client refusé à ${email ?? "(pas d'e-mail)"} : ${!u ? "compte inconnu" : !u.isActive ? "compte désactivé" : "entreprise inactive ou absente"}`);
     return res.status(403).json({ ...REFUS_REGIE, email });
   }
@@ -244,7 +258,7 @@ async function compteRegie(req: UtilisateurRequest, res: Response, next: NextFun
     }
   }
   const { entreprise, accesLieux, ...reste } = u;
-  req.utilisateur = { ...reste, voitTousLieux: false, lieuIds: lieuxDuCompteRegie(accesLieux.map((a) => a.lieuId), entreprise.lieux.map((l) => l.id)) };
+  req.utilisateur = { ...reste, voitTousLieux: false, lieuIds: entreprise ? lieuxDuCompteRegie(accesLieux.map((a) => a.lieuId), entreprise.lieux.map((l) => l.id)) : [] };
   next();
 }
 

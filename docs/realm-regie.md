@@ -110,6 +110,12 @@ Ne jamais donner à un profil client : `lieux.view_any` (sans effet de toute fa�
 Noter les **ids** de ces profils : ils vont dans `REGIE_PROFILS_CLIENTS` (seuls ces profils peuvent être attribués à un
 compte client, par Selfizee comme par un client admin).
 
+**Apporteurs d'affaires (03/12/2026).** Ils sont aussi dans le realm `regie`, sans entreprise. Créer un profil
+« Régie – apporteur d'affaires » avec seulement `app.access`, `pages.mes_apports.view` et `apporteurs.view_own`, et mettre
+son id dans `REGIE_PROFIL_APPORTEUR` (pas dans `REGIE_PROFILS_CLIENTS`). La page Apporteurs propose alors « Inviter un
+apporteur » ; un compte régie sans entreprise n'entre qu'avec ce profil. Sans cette variable, rien ne change : les
+apporteurs restent des comptes Konitys.
+
 ---
 
 ## 3. Variables d'environnement (Coolify)
@@ -124,6 +130,7 @@ compte client, par Selfizee comme par un client admin).
 | `KONITYS_DROITS_CLIENT_ID` | `regie-droits` |
 | `KONITYS_DROITS_CLIENT_SECRET` | secret du client `regie-droits` |
 | `REGIE_PROFILS_CLIENTS` | ids des profils clients, séparés par des virgules |
+| `REGIE_PROFIL_APPORTEUR` | id du profil « Régie – apporteur d'affaires » (apporteurs invités dans le realm `regie`) |
 | `APP_URL` | déjà posée : URL du front des salariés |
 | `APP_URL_CLIENTS` | adresse des clients, ex. `https://regie-client.orkessidev.com` : le lien de l'invitation y ramène (vide : `APP_URL/?compte=client`) |
 | `CORS_ORIGIN` | ajouter l'adresse des clients aux origines déjà listées (séparées par des virgules) |

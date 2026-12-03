@@ -6,6 +6,9 @@ import { asynchrone, HttpError } from "../lib/http.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
 import { jourEtHeureLocaux } from "../lib/temps.js";
+import { activerApporteur, creerCompteApporteur, listerApporteurs, renvoyerInvitationApporteur } from "../comptes/comptesRegie.js";
+import { comptesRegieConfigures } from "../lib/keycloakRegie.js";
+import { profilApporteur } from "../permissions/droitsProfils.js";
 import { libelleTaux, tableauApport, type TableauApport, type VentesMois } from "../apporteurs/calcul.js";
 
 // Apporteurs d'affaires (demande du 17/11/2026) : un ami, une antenne… qui a recommandé un lieu et touche un % des
@@ -19,7 +22,18 @@ const selectRegle = {
   id: true, userId: true, lieuId: true, tauxBp: true, base: true, netRemboursements: true, dateDebut: true, dateFin: true, notes: true, createdAt: true,
   lieu: { select: { id: true, enseigne: true, ville: true, statut: true } },
 } as const;
-const selectApporteur = { id: true, email: true, nom: true, prenom: true, isActive: true, keycloakSub: true } as const;
+const selectApporteur = { id: true, email: true, nom: true, prenom: true, isActive: true, keycloakSub: true, compte: true, invitationEnvoyeeLe: true } as const;
+
+/**
+ * Qui peut être apporteur : avec REGIE_PROFIL_APPORTEUR (03/12/2026), les comptes apporteurs du realm « regie » invités
+ * depuis cette page ; sans lui (pas encore configuré), les comptes Konitys comme avant. Jamais un compte client d'une
+ * entreprise : ses lieux d'apport ne s'afficheraient nulle part.
+ */
+export function peutEtreApporteur(u: { compte: "KONITYS" | "REGIE"; entrepriseId: number | null; profilId: number | null }): boolean {
+  const p = profilApporteur();
+  if (!p) return u.compte === "KONITYS";
+  return u.compte === "REGIE" ? u.entrepriseId === null && u.profilId === p : true; // comptes Konitys déjà apporteurs : tolérés
+}
 
 /** Ventes d'un lieu par mois (agg_jour), entre deux jours inclus ; clé `${lieuId}:${YYYY-MM}` */
 async function ventesParMois(lieuId: number, du: Date, au: Date): Promise<Map<string, VentesMois>> {
@@ -85,10 +99,17 @@ apporteursRouter.get(
       a.regles.push(r);
       parApporteur.set(user.id, a);
     }
+    // Comptes apporteurs invités mais encore sans lieu : affichés aussi, pour qu'on leur en rattache un
+    const p = profilApporteur();
+    if (p) {
+      const sansLieu = await prisma.user.findMany({ where: { compte: "REGIE", entrepriseId: null, profilId: p, id: { notIn: [...parApporteur.keys()] } }, select: selectApporteur, orderBy: { nom: "asc" } });
+      for (const u of sansLieu) parApporteur.set(u.id, { apporteur: u, regles: [] });
+    }
     res.json(
       await Promise.all(
         [...parApporteur.values()].map(async ({ apporteur: { keycloakSub, ...apporteur }, regles }) => ({
-          apporteur: { ...apporteur, dejaConnecte: Boolean(keycloakSub) },
+          // Compte régie : son compte Keycloak existe dès l'invitation, on ne sait pas s'il s'est connecté (null)
+          apporteur: { ...apporteur, dejaConnecte: apporteur.compte === "KONITYS" ? Boolean(keycloakSub) : null },
           regles: regles.map((r) => presenterRegle({ ...r, dateDebut: ymd(r.dateDebut), dateFin: r.dateFin ? ymd(r.dateFin) : null })),
           totaux: (await tableauDe(apporteur.id)).totaux,
         }))
@@ -102,7 +123,8 @@ apporteursRouter.get(
   "/candidats",
   gerer,
   asynchrone(async (_req, res) => {
-    res.json(await prisma.user.findMany({ where: { isActive: true }, select: { id: true, email: true, nom: true, prenom: true }, orderBy: [{ nom: "asc" }, { prenom: "asc" }] }));
+    if (profilApporteur()) return res.json((await listerApporteurs()).filter((a) => a.isActive).map(({ id, email, nom, prenom }) => ({ id, email, nom, prenom })));
+    res.json(await prisma.user.findMany({ where: { isActive: true, compte: "KONITYS" }, select: { id: true, email: true, nom: true, prenom: true }, orderBy: [{ nom: "asc" }, { prenom: "asc" }] }));
   })
 );
 
@@ -141,10 +163,11 @@ apporteursRouter.post(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const r = regleSchema.parse(req.body);
     const [u, l] = await Promise.all([
-      prisma.user.findUnique({ where: { id: r.userId }, select: { id: true } }),
+      prisma.user.findUnique({ where: { id: r.userId }, select: { id: true, compte: true, entrepriseId: true, profilId: true } }),
       prisma.lieu.findUnique({ where: { id: r.lieuId, supprimeLe: null }, select: { id: true } }),
     ]);
     if (!u) throw new HttpError(400, "APPORTEUR_INCONNU", "Cette personne n'est pas un utilisateur de la Régie : ajoutez-la d'abord dans la page Utilisateurs.");
+    if (!peutEtreApporteur(u)) throw new HttpError(400, "PAS_APPORTEUR", "Ce compte ne peut pas être apporteur : invitez la personne comme apporteur depuis cette page.");
     if (!l) throw new HttpError(400, "LIEU_INCONNU", "Ce lieu n'existe pas");
     if (await prisma.apporteurLieu.findUnique({ where: { userId_lieuId: { userId: r.userId, lieuId: r.lieuId } } })) {
       throw new HttpError(409, "DEJA_RATTACHE", "Cet apporteur est déjà rattaché à ce lieu : modifiez sa règle.");
@@ -180,5 +203,50 @@ apporteursRouter.delete(
     if (!(await prisma.apporteurLieu.findUnique({ where: { id }, select: { id: true } }))) throw new HttpError(404, "INTROUVABLE");
     await prisma.apporteurLieu.delete({ where: { id } });
     res.status(204).end();
+  })
+);
+
+// ─── Comptes apporteurs (realm « regie », 03/12/2026) : invités depuis cette page, comme un client ─────────────────
+const idCompte = (v: unknown) => z.coerce.number().int().positive().max(2_147_483_647).parse(v);
+
+// GET /api/apporteurs/comptes — comptes apporteurs, et si l'invitation est possible
+apporteursRouter.get(
+  "/comptes",
+  gerer,
+  asynchrone(async (_req, res) => {
+    res.json({ configure: comptesRegieConfigures() && profilApporteur() !== null, comptes: await listerApporteurs() });
+  })
+);
+
+// POST /api/apporteurs/comptes — crée le compte apporteur et envoie l'invitation (choix du mot de passe)
+apporteursRouter.post(
+  "/comptes",
+  gerer,
+  asynchrone(async (req, res) => {
+    const d = z
+      .object({ email: z.email().transform((e) => e.toLowerCase()), prenom: z.string().trim().min(1).max(100), nom: z.string().trim().min(1).max(100) })
+      .parse(req.body);
+    res.status(201).json({ id: await creerCompteApporteur(d) });
+  })
+);
+
+// POST /api/apporteurs/comptes/:id/invitation — renvoyer l'e-mail d'invitation
+apporteursRouter.post(
+  "/comptes/:id/invitation",
+  gerer,
+  asynchrone(async (req, res) => {
+    await renvoyerInvitationApporteur(idCompte(req.params.id));
+    res.json({ ok: true });
+  })
+);
+
+// PATCH /api/apporteurs/comptes/:id — activer ou désactiver (ses lieux et son historique restent)
+apporteursRouter.patch(
+  "/comptes/:id",
+  gerer,
+  asynchrone(async (req, res) => {
+    const { isActive } = z.object({ isActive: z.boolean() }).parse(req.body);
+    await activerApporteur(idCompte(req.params.id), isActive);
+    res.json({ ok: true });
   })
 );
