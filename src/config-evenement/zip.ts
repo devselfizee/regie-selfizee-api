@@ -15,7 +15,7 @@ import { zoneDessinee, type Roi, type Trou } from "./composition.js";
 // Les zones photo du config.json viennent de composition.ts.
 
 const KIT = new URL("../../modeles/evenement-nightlife/", import.meta.url);
-const lireKit = (chemin: string) => readFileSync(new URL(chemin, KIT));
+export const lireKit = (chemin: string) => readFileSync(new URL(chemin, KIT));
 const DOSSIERS_KIT = ["Tr", "Backgrounds", "Button"];
 const DOSSIERS_VIDES = ["Form", "GreenScreen"];
 
@@ -31,7 +31,7 @@ interface Config {
   compositions: { previewROI: Roi; holes: Trou[]; preview: string; overlay: string; lvOverlay?: string }[];
 }
 
-const depuisDataUrl = (d: string) => Buffer.from(d.slice(d.indexOf(",") + 1), "base64");
+export const depuisDataUrl = (d: string) => Buffer.from(d.slice(d.indexOf(",") + 1), "base64");
 
 /** « 26/10/2026 14:05:09 », heure de Paris, comme Update/update.json des exports booth. */
 function horodatageUpdate(d: Date): string {

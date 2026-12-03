@@ -6,7 +6,7 @@ import { avecGrilleDuLieu, avecInfosDuLieu, reglagesSchema, type Reglages } from
 import { infosLieuDe } from "../config-evenement/acces.js";
 import { grilleEffective } from "../tarifs/grille.js";
 import { ecrireJeton, signature, type JetonSouvenir } from "./jeton.js";
-import { bandeDans, estBandelette } from "./partie.js";
+import { bandeDans, montreLaBande } from "./partie.js";
 
 // Ce que la page souvenir affiche pour une séance (CDC § 1.2, § 4.1) : l'événement (lieu, jeu, tarifs, photos
 // d'exemple) et les visuels reçus de PikCloud (table medias), en URLs signées et expirantes.
@@ -167,7 +167,8 @@ export async function lireSeanceSouvenir(j: JetonSouvenir, base: string, mainten
     if (!affichable(m)) continue; // vidéos : pas encore de story (dérivés à générer, CDC GENERATION-GIF-STORY)
     const gif = extensionDuChemin(m.mediaChemin!) === "gif";
     // Bandelette : la bande seule, sans la carte souvenir (souvenir/partie.ts) ; le fichier servi est coupé pareil
-    const d = await dimensions(m, gif, !gif && estBandelette(m.typeMedia, r.gabarits.choisis));
+    const bande = !gif && (await montreLaBande({ uuid: m.uuid, typeMedia: m.typeMedia, mediaChemin: m.mediaChemin! }, { id: e.id, reglages: r }));
+    const d = await dimensions(m, gif, bande);
     if (d) visuels.push({ type: gif ? "gif" : "photo", url: urlSignee(base, `/fichiers/${m.uuid}`, validiteS), ...d });
   }
   // Photo d'abord, puis le GIF (ordre du carrousel)
