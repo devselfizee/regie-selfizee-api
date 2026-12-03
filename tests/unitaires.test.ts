@@ -98,3 +98,27 @@ describe("avenant ventes n° 2 : carte_fin", () => {
     expect(validerLotTransactions(lot("8621", "web"))).toBe(false);
   });
 });
+
+describe("page souvenir : la bande d'une bandelette, sans sa carte souvenir", () => {
+  const g = (...gabarits: string[]) => gabarits.map((gabarit) => ({ gabarit })) as { gabarit: "bandelette" }[];
+  it("isole la bande seulement si le média ne peut être qu'une bandelette", async () => {
+    const { estBandelette } = await import("../src/souvenir/partie.js");
+    expect(estBandelette("multipose", g("bandelette"))).toBe(true);
+    expect(estBandelette("multipose", g("bandelette", "bandelette-couchee", "pola", "carte"))).toBe(true);
+    // Une seule pose : c'est le pola, pas la bandelette
+    expect(estBandelette("photo", g("bandelette", "pola"))).toBe(false);
+    // Bandelette et planche ont 4 poses : dans le doute, le tirage reste entier
+    expect(estBandelette("multipose", g("bandelette", "planche"))).toBe(false);
+    // Type que les formats de l'événement contredisent, ou inconnu : jugé sur tous les formats
+    expect(estBandelette("photo", g("bandelette"))).toBe(true);
+    expect(estBandelette("strip", g("bandelette", "pola"))).toBe(false);
+    expect(estBandelette("gif-multipose", g("bandelette"))).toBe(false);
+    expect(estBandelette("multipose", [])).toBe(false);
+  });
+  it("prend la moitié gauche d'une page du kit, et rien d'une autre image", async () => {
+    const { bandeDans } = await import("../src/souvenir/partie.js");
+    expect(bandeDans(1240, 1844)).toEqual({ left: 0, top: 0, width: 620, height: 1844 });
+    expect(bandeDans(1844, 1240)).toBeNull();
+    expect(bandeDans(1000, 1000)).toBeNull();
+  });
+});

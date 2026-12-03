@@ -6,6 +6,7 @@ import { avecGrilleDuLieu, avecInfosDuLieu, reglagesSchema, type Reglages } from
 import { infosLieuDe } from "../config-evenement/acces.js";
 import { grilleEffective } from "../tarifs/grille.js";
 import { ecrireJeton, signature, type JetonSouvenir } from "./jeton.js";
+import { bandeDans, estBandelette } from "./partie.js";
 
 // Ce que la page souvenir affiche pour une séance (CDC § 1.2, § 4.1) : l'événement (lieu, jeu, tarifs, photos
 // d'exemple) et les visuels reçus de PikCloud (table medias), en URLs signées et expirantes.
@@ -57,8 +58,8 @@ export function urlSignee(base: string, chemin: string, validiteS = VALIDITE_S):
   return `${base}/souvenir/v1${chemin}?exp=${exp}&sig=${sig}`;
 }
 
-/** Dimensions affichées : celles du fichier, réduites au côté web pour une photo fixe. */
-async function dimensions(m: Media, gif: boolean): Promise<{ largeur: number; hauteur: number } | null> {
+/** Dimensions affichées : celles du fichier (de sa bande seule pour une bandelette), réduites au côté web pour une photo fixe. */
+async function dimensions(m: Media, gif: boolean, bandelette: boolean): Promise<{ largeur: number; hauteur: number } | null> {
   try {
     const meta = await sharp(cheminAbsolu(m.mediaChemin!), { animated: gif }).metadata();
     // Orientation EXIF 5 à 8 : l'image est tournée d'un quart de tour à l'affichage
@@ -66,6 +67,7 @@ async function dimensions(m: Media, gif: boolean): Promise<{ largeur: number; ha
     let largeur = tourne ? meta.height! : meta.width!;
     let hauteur = tourne ? meta.width! : (gif ? meta.pageHeight ?? meta.height! : meta.height!);
     if (!gif) {
+      if (bandelette) largeur = bandeDans(largeur, hauteur)?.width ?? largeur;
       const r = Math.min(1, COTE_WEB / Math.max(largeur, hauteur));
       largeur = Math.round(largeur * r);
       hauteur = Math.round(hauteur * r);
@@ -164,7 +166,8 @@ export async function lireSeanceSouvenir(j: JetonSouvenir, base: string, mainten
   for (const m of medias) {
     if (!affichable(m)) continue; // vidéos : pas encore de story (dérivés à générer, CDC GENERATION-GIF-STORY)
     const gif = extensionDuChemin(m.mediaChemin!) === "gif";
-    const d = await dimensions(m, gif);
+    // Bandelette : la bande seule, sans la carte souvenir (souvenir/partie.ts) ; le fichier servi est coupé pareil
+    const d = await dimensions(m, gif, !gif && estBandelette(m.typeMedia, r.gabarits.choisis));
     if (d) visuels.push({ type: gif ? "gif" : "photo", url: urlSignee(base, `/fichiers/${m.uuid}`, validiteS), ...d });
   }
   // Photo d'abord, puis le GIF (ordre du carrousel)
