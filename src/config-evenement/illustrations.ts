@@ -55,6 +55,8 @@ export function cheminsDansLeZip(images: { cible: CibleIllustration; forme: stri
  * de l'événement passent avant une série (mémo) : un seul choix par série, donc pas de mélange.
  */
 export async function illustrationsAExporter(reglages: Reglages, evenementId: number, lieuId: number) {
+  // Mode cabine : la série chic du logiciel, en dur ; des photos dans le zip passeraient devant
+  if (reglages.theme === "cabine") return [];
   const l = reglages.lieu;
   const sources: [CibleIllustration, string, number | null][] = [
     ["cadres", l.illustrations, l.illustrationsSerieId],

@@ -53,6 +53,23 @@ describe("config.json d'un événement régie", () => {
     expect(c.userSettings.welcomeFormats).toEqual(["carte_preview"]);
   });
 
+  it("mode cabine : ses réglages en dur, la série chic quel que soit le choix des photos", () => {
+    const r = laRuche();
+    r.theme = "cabine";
+    r.lieu.illustrations = "photos";
+    r.lieu.illustrationsAccueil = "festif";
+    const u = generer(r).userSettings;
+    expect(u).toMatchObject({
+      uiKit: "cabine", cabineTitle: "CABINE PHOTO", cabineKeys: ["1", "2", "3", "4"], cabineShowKeys: false,
+      mirrorScreen: true, mirrorView: true, illustrationSet: "chic",
+    });
+    expect(u).not.toHaveProperty("welcomeIllustrationSet");
+    expect(u).not.toHaveProperty("previewFillHoles");
+    // Nightlife : rien de la cabine
+    expect(generer(laRuche()).userSettings).not.toHaveProperty("cabineTitle");
+    expect(reglagesSchema.parse(r).theme).toBe("cabine");
+  });
+
   it("un prix unique désactive la grille dégressive", () => {
     const r = laRuche();
     r.tarifs.paliers = [{ de: 1, prixCents: 400 }];
@@ -84,6 +101,14 @@ describe("contrôles avant publication", () => {
     expect(e).toMatch(/dégressive/);
     expect(e).toMatch(/codes promo/);
     expect(e).toMatch(/au moins un gabarit/);
+  });
+
+  it("une série de la bibliothèque à choisir ne bloque pas en mode cabine (série chic en dur)", () => {
+    const r = laRuche();
+    r.lieu.illustrations = "serie";
+    expect(erreurs(r)).toEqual(["Photos d'exemple des cadres : choisissez une série de la bibliothèque."]);
+    r.theme = "cabine";
+    expect(erreurs(r)).toEqual([]);
   });
 
   it("avertit sans carte à QR et pour le ruban 15x20", () => {

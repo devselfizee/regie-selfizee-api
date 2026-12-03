@@ -90,6 +90,19 @@ export function horodatageParis(d: Date): string {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }
 
+/** Photos d'illustration choisies sur la fiche → réglages de la borne (thème nightlife). */
+function illustrationsBorne(l: Reglages["lieu"]) {
+  return {
+    illustrationSet: l.illustrations === "chic" ? "chic" : l.illustrations === "camera" ? "none" : "festif",
+    ...(l.illustrations === "aucune" ? { previewFillHoles: false } : {}),
+    ...(l.illustrationsAccueil === "photos" || l.illustrationsAccueil === "serie" || l.illustrationsAccueil === "client"
+      ? { welcomeIllustrationSet: DOSSIER_ILLUSTRATIONS.accueil }
+      : l.illustrationsAccueil === "festif" || l.illustrationsAccueil === "chic"
+        ? { welcomeIllustrationSet: l.illustrationsAccueil }
+        : {}),
+  };
+}
+
 export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, maintenant, cadres = [], nomEvenement }: EntreeGeneration) {
   const m = lireModele();
   const compositions = compositionsDeLEvenement(r, m);
@@ -111,6 +124,8 @@ export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, 
     userSettings: {
       // Fixés par le mode régie (CDC § 13.1), sans question à l'exploitant
       uiKit: r.theme,
+      // Mode cabine (équipe borne, 03/12/2026) : en dur le temps que la borne finisse son gabarit
+      ...(r.theme === "cabine" ? { cabineTitle: "CABINE PHOTO", cabineKeys: ["1", "2", "3", "4"], cabineShowKeys: false, mirrorScreen: true } : {}),
       welcomeShowPrice: false,
       reprintEnabled: true,
       mirrorView: true,
@@ -164,14 +179,9 @@ export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, 
       // Le lieu (écran 1)
       phrasesTone: l.ton,
       // Illustrations (mémo du 05/11) : les photos de l'événement sont dans le zip (dossier lu en premier),
-      // la série du logiciel sert de repli ; « none » = la caméra en direct ; cases unies sans illustration
-      illustrationSet: l.illustrations === "chic" ? "chic" : l.illustrations === "camera" ? "none" : "festif",
-      ...(l.illustrations === "aucune" ? { previewFillHoles: false } : {}),
-      ...(l.illustrationsAccueil === "photos" || l.illustrationsAccueil === "serie" || l.illustrationsAccueil === "client"
-        ? { welcomeIllustrationSet: DOSSIER_ILLUSTRATIONS.accueil }
-        : l.illustrationsAccueil === "festif" || l.illustrationsAccueil === "chic"
-          ? { welcomeIllustrationSet: l.illustrationsAccueil }
-          : {}),
+      // la série du logiciel sert de repli ; « none » = la caméra en direct ; cases unies sans illustration.
+      // En mode cabine : la série chic, en dur comme le reste de la cabine (pas de photos dans le zip)
+      ...(r.theme === "cabine" ? { illustrationSet: "chic" } : illustrationsBorne(l)),
       assistanceOwner: l.assistance.proprietaire,
       ...(l.assistance.telephone ? { assistancePhone: l.assistance.telephone } : {}),
       ...(l.assistance.email ? { assistanceEmail: l.assistance.email } : {}),
