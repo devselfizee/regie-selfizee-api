@@ -140,7 +140,9 @@ pour les clients (realm `regie`), sans écran « e-mail ». Pour l'ajouter sur u
 1. DNS (Cloudflare) : `regie-client` → même cible que le front des salariés.
 2. Coolify, front Régie : ajouter `https://regie-client.<domaine>` au champ *Domains* (séparé par une virgule), poser
    `NEXT_PUBLIC_DOMAINE_CLIENTS`, puis **redéployer** (variable de build).
-3. Keycloak, client `regie-selfizee` du realm `regie` : *Valid redirect URIs* et *Web origins* (ci-dessus).
+3. Keycloak, client `regie-selfizee` du realm `regie` : *Valid redirect URIs*, *Valid post logout redirect URIs* et
+   *Web origins* (ci-dessus). En DEV (03/12/2026), la console enregistre mais Keycloak garde l’ancienne version du client
+   (erreurs « Paramètre invalide : redirect_uri », puis CORS sur `/token`) jusqu’à un **Restart** du service Keycloak.
 4. Coolify, API Régie : `APP_URL_CLIENTS` et `CORS_ORIGIN`, puis redéployer.
 
 Une ancienne invitation (`/?compte=client` sur l'adresse des salariés) est renvoyée vers l'adresse des clients.
