@@ -6,7 +6,9 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import { cheminAbsolu, extensionDuChemin, lireFlux } from "../lib/stockage.js";
 import { normaliserCode } from "../mes-photos/seances.js";
+import { reglagesSchema } from "../config-evenement/reglages.js";
 import { lireJeton, lireJetonOubli, signatureValide } from "../souvenir/jeton.js";
+import { bandeDans, dimensionsRedressees, estBandelette } from "../souvenir/partie.js";
 import { COTE_WEB, evenementAffiche, jetonDuCodeSeance, lireSeanceSouvenir } from "../souvenir/seance.js";
 import { baseFichiers } from "../souvenir/base.js";
 import { compteReseau, declencherEnvois, envoyerLienParMail, type CibleSuivie } from "../souvenir/envois.js";
@@ -263,13 +265,13 @@ function entetes(res: Response, type: string, exp: unknown) {
 const uuidSchema = z.uuid();
 
 // GET /souvenir/v1/fichiers/:uuid?exp=&sig=[&l=500] — visuel d'une séance : photo réduite à 1600 px (500 px pour
-// l'aperçu des mails), GIF tel quel
+// l'aperçu des mails), GIF tel quel. Bandelette : la bande seule, sans la carte souvenir (souvenir/partie.ts)
 souvenirRouter.get(
   "/fichiers/:uuid",
   asynchrone(async (req, res) => {
     verifierSignature(req);
     const uuid = uuidSchema.safeParse(req.params.uuid);
-    const m = uuid.success ? await prisma.media.findUnique({ where: { uuid: uuid.data }, select: { mediaStatut: true, mediaChemin: true } }) : null;
+    const m = uuid.success ? await prisma.media.findUnique({ where: { uuid: uuid.data }, select: { mediaStatut: true, mediaChemin: true, typeMedia: true, codeEvent: true } }) : null;
     if (!m || m.mediaStatut !== "TELECHARGE" || !m.mediaChemin) throw new HttpError(404, "INTROUVABLE");
     if (extensionDuChemin(m.mediaChemin) === "gif") {
       entetes(res, "image/gif", req.query.exp);
@@ -281,7 +283,17 @@ souvenirRouter.get(
     let image: Buffer;
     try {
       const cote = req.query.l === "500" ? 500 : COTE_WEB;
-      image = await sharp(cheminAbsolu(m.mediaChemin)).rotate().resize(cote, cote, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85, mozjpeg: true }).toBuffer();
+      const chemin = cheminAbsolu(m.mediaChemin);
+      let photo = sharp(chemin).rotate();
+      // Même règle que les dimensions annoncées à la page (souvenir/seance.ts)
+      const e = await prisma.configEvenement.findUnique({ where: { code: m.codeEvent }, select: { reglages: true } });
+      const reglages = e ? reglagesSchema.safeParse(e.reglages) : null;
+      if (reglages?.success && estBandelette(m.typeMedia, reglages.data.gabarits.choisis)) {
+        const d = await dimensionsRedressees(chemin);
+        const bande = bandeDans(d.largeur, d.hauteur);
+        if (bande) photo = photo.extract(bande);
+      }
+      image = await photo.resize(cote, cote, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85, mozjpeg: true }).toBuffer();
     } catch {
       throw new HttpError(404, "INTROUVABLE");
     }
