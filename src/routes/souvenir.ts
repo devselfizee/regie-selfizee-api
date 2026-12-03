@@ -8,7 +8,7 @@ import { cheminAbsolu, extensionDuChemin, lireFlux } from "../lib/stockage.js";
 import { normaliserCode } from "../mes-photos/seances.js";
 import { reglagesSchema } from "../config-evenement/reglages.js";
 import { lireJeton, lireJetonOubli, signatureValide } from "../souvenir/jeton.js";
-import { bandeDans, dimensionsRedressees, estBandelette } from "../souvenir/partie.js";
+import { bandeDans, dimensionsRedressees, montreLaBande } from "../souvenir/partie.js";
 import { COTE_WEB, evenementAffiche, jetonDuCodeSeance, lireSeanceSouvenir } from "../souvenir/seance.js";
 import { baseFichiers } from "../souvenir/base.js";
 import { compteReseau, declencherEnvois, envoyerLienParMail, type CibleSuivie } from "../souvenir/envois.js";
@@ -271,7 +271,7 @@ souvenirRouter.get(
   asynchrone(async (req, res) => {
     verifierSignature(req);
     const uuid = uuidSchema.safeParse(req.params.uuid);
-    const m = uuid.success ? await prisma.media.findUnique({ where: { uuid: uuid.data }, select: { mediaStatut: true, mediaChemin: true, typeMedia: true, codeEvent: true } }) : null;
+    const m = uuid.success ? await prisma.media.findUnique({ where: { uuid: uuid.data }, select: { uuid: true, mediaStatut: true, mediaChemin: true, typeMedia: true, codeEvent: true } }) : null;
     if (!m || m.mediaStatut !== "TELECHARGE" || !m.mediaChemin) throw new HttpError(404, "INTROUVABLE");
     if (extensionDuChemin(m.mediaChemin) === "gif") {
       entetes(res, "image/gif", req.query.exp);
@@ -286,9 +286,9 @@ souvenirRouter.get(
       const chemin = cheminAbsolu(m.mediaChemin);
       let photo = sharp(chemin).rotate();
       // Même règle que les dimensions annoncées à la page (souvenir/seance.ts)
-      const e = await prisma.configEvenement.findUnique({ where: { code: m.codeEvent }, select: { reglages: true } });
+      const e = await prisma.configEvenement.findUnique({ where: { code: m.codeEvent }, select: { id: true, reglages: true } });
       const reglages = e ? reglagesSchema.safeParse(e.reglages) : null;
-      if (reglages?.success && estBandelette(m.typeMedia, reglages.data.gabarits.choisis)) {
+      if (e && reglages?.success && (await montreLaBande({ uuid: m.uuid, typeMedia: m.typeMedia, mediaChemin: m.mediaChemin }, { id: e.id, reglages: reglages.data }))) {
         const d = await dimensionsRedressees(chemin);
         const bande = bandeDans(d.largeur, d.hauteur);
         if (bande) photo = photo.extract(bande);
