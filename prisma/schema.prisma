@@ -1778,6 +1778,8 @@ model SouvenirInscription {
   lieuId            Int?               @map("lieu_id")
   email             String? // null une fois anonymisée
   prenom            String?
+  // Portable saisi sur la page souvenir (version 1, à la place du prénom) : chiffres, « + » en tête pour l'étranger
+  telephone         String?            @db.VarChar(20)
   estMoi            Boolean            @map("est_moi")
   // PAGE : formulaire de la page souvenir ; BORNE : adresse tapée sur la borne (shareWithOthers du JSON de séance)
   origine           OrigineInscription @default(PAGE)

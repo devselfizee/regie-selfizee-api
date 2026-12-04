@@ -90,6 +90,13 @@ const refus = (e: unknown) => {
 const inscriptionSchema = z.object({
   email: z.email().max(200).transform((v) => v.trim().toLowerCase()),
   prenom: z.string().trim().max(60).optional(),
+  // Portable (version 1 de la page) : séparateurs retirés, 8 à 15 chiffres, « + » ou « 00 » en tête pour l'étranger
+  telephone: z
+    .string()
+    .max(40)
+    .transform((v) => v.replace(/[\s.\-()]/g, ""))
+    .refine((v) => /^(\+|00)?\d{8,15}$/.test(v), "Numéro de téléphone invalide")
+    .optional(),
   estMoi: z.literal(true),
   optinLieu: z.boolean(),
   optinSelfizee: z.boolean(),

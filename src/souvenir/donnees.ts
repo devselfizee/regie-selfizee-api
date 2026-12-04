@@ -31,6 +31,7 @@ const ATTENTE_PHOTO = ["EN_ATTENTE_MEDIA", "PHOTO_INTROUVABLE"] as const;
 export interface DonneesInscription {
   email: string;
   prenom?: string;
+  telephone?: string;
   estMoi: boolean;
   optinLieu: boolean;
   optinSelfizee: boolean;
@@ -78,6 +79,8 @@ export async function inscrire(j: JetonSouvenir, d: DonneesInscription, maintena
 
   const deja = await prisma.souvenirInscription.findFirst({ where: { ...deLaSeance(j), email: d.email }, include: inclure });
   if (deja) {
+    // Portable donné à une nouvelle demande : c'est le dernier saisi qui est gardé
+    if (d.telephone && d.telephone !== deja.telephone) await prisma.souvenirInscription.update({ where: { id: deja.id }, data: { telephone: d.telephone } });
     // Même adresse : renvoi du mail (dans la limite des renvois), pas de nouvelle inscription
     if (deja.livraisons.filter((l) => l.renvoi && l.createdAt.getTime() > maintenant - HEURE).length < 3) {
       await prisma.souvenirLivraison.create({ data: { inscriptionId: deja.id, renvoi: true, etat } });
@@ -99,6 +102,7 @@ export async function inscrire(j: JetonSouvenir, d: DonneesInscription, maintena
       lieuId: ctx.evenement.lieuId,
       email: d.email,
       prenom: d.prenom || null,
+      telephone: d.telephone || null,
       estMoi: true,
       optinLieu: d.optinLieu,
       optinSelfizee: d.optinSelfizee,
@@ -338,7 +342,7 @@ export async function oublier(id: string, maintenant = Date.now()): Promise<{ ph
   // Consentements retirés avec l'adresse : la ligne anonymisée ne compte plus parmi les opt-in
   const faite = await prisma.souvenirInscription.updateMany({
     where: { id: i.id, email: { not: null } },
-    data: { email: null, prenom: null, ipTronquee: null, userAgent: null, optinLieu: false, optinSelfizee: false, anonymiseeLe: new Date(maintenant) },
+    data: { email: null, prenom: null, telephone: null, ipTronquee: null, userAgent: null, optinLieu: false, optinSelfizee: false, anonymiseeLe: new Date(maintenant) },
   });
   if (!faite.count) return null; // effacée entre-temps par une demande simultanée : une seule compte
   await prisma.souvenirLivraison.deleteMany({ where: { inscriptionId: i.id, etat: { in: ["A_ENVOYER", ...ATTENTE_PHOTO] } } });
@@ -358,7 +362,7 @@ export async function purgerSouvenir(maintenant = Date.now()) {
   const [sansOptin, avecOptin, liens] = await Promise.all([
     prisma.souvenirInscription.updateMany({
       where: { createdAt: { lt: limite }, anonymiseeLe: null, optinLieu: false, optinSelfizee: false },
-      data: { email: null, prenom: null, ipTronquee: null, userAgent: null, anonymiseeLe: new Date(maintenant) },
+      data: { email: null, prenom: null, telephone: null, ipTronquee: null, userAgent: null, anonymiseeLe: new Date(maintenant) },
     }),
     prisma.souvenirInscription.updateMany({
       where: { createdAt: { lt: limite }, OR: [{ ipTronquee: { not: null } }, { userAgent: { not: null } }] },
