@@ -206,8 +206,8 @@ describe("galerie : un média", () => {
     expect(r.body).toMatchObject({ codeEvent: "RAAA", type: "photo", photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53", lieuId: lieuA, nbTirages: 2 });
     expect(r.body.vente).toMatchObject({ montantTtcCents: 500, statut: "ACCEPTEE", moyenPaiement: "CB", nbTirages: 2 });
     expect(r.body.parcours).toBeNull();
-    // Page souvenir : base du QR (défaut sans SOUVENIR_QR_BASE_URL) + code d'événement + photo_uuid
-    expect(r.body.pageSouvenir).toBe("https://myevent.selfizee.fr/p/RAAA-3f9c2a7e5b1d4c8a9e217d4b0c6a1f53");
+    // Page souvenir : base du QR (SOUVENIR_QR_BASE_URL du .env, quel qu'il soit) + code d'événement + photo_uuid
+    expect(r.body.pageSouvenir).toMatch(/^https:\/\/[^/]+\/p\/RAAA-3f9c2a7e5b1d4c8a9e217d4b0c6a1f53$/);
     expect((await admin.get(`/api/medias/${ids.attente5}`).expect(200)).body.pageSouvenir).toBeNull();
     // multi2 n'a pas de photo_uuid : la vente T2 de la même borne, 3 minutes après la prise de vue, par l'heure
     const multi2 = (await admin.get(`/api/medias/${ids.multi2}`).expect(200)).body;

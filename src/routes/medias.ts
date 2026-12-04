@@ -379,7 +379,8 @@ mediasRouter.get(
   voitMedias,
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const m = await mediaAccessible(req);
-    const selectionVente = { id: true, horodatage: true, statut: true, montantTtcCents: true, moyenPaiement: true, nbTirages: true, produitLibelle: true } as const;
+    // `gratuite` : pourquoi une séance à 0 € (mode gratuit, code staff…), affichée « Sans achat » sur la fiche
+    const selectionVente = { id: true, horodatage: true, statut: true, montantTtcCents: true, moyenPaiement: true, nbTirages: true, produitLibelle: true, gratuite: true } as const;
     const [parUuid, parcours] = m.photoUuid
       ? await Promise.all([
           // transactions.pikcloud_uuid est encore en type uuid : pas de recherche sur une empreinte de 64 hexadécimaux

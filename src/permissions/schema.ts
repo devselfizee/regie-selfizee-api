@@ -119,6 +119,11 @@ const GROUPES: Groupe[] = [
       { key: "medias.view", label: "Voir les photos et vidéos des séances" },
       { key: "medias.manage", label: "Relancer les téléchargements de médias" },
       { key: "souvenir.contacts_view", label: "Voir et exporter les contacts laissés par les invités (page souvenir)", description: "Données personnelles : e-mails des invités." },
+      {
+        key: "souvenir.contacts_selfizee_view",
+        label: "Voir aussi les contacts opt-in Selfizee (page souvenir)",
+        description: "Invités qui ont accepté les nouveautés Selfizee sans forcément les bons plans du lieu : réservé à Selfizee, jamais au lieu.",
+      },
     ],
   },
   {
@@ -181,7 +186,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 10, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 11, groups: GROUPES };
 }
 
 /** Toutes les clés du schéma (contrôle des fautes de frappe dans les tests) */
