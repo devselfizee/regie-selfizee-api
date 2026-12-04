@@ -10,7 +10,7 @@ import { joursOuverts } from "../alertes/ouverture.js";
 import { disponibilite } from "../stats/disponibilite.js";
 import { apercusCadres, entonnoir, parcoursParTranche, photosPrisesParcours } from "../stats/parcours.js";
 import { userCan } from "../middleware/permissions.js";
-import { apercusSeances } from "../lib/apercusMedias.js";
+import { apercusParBorneEtHeure, apercusSeances } from "../lib/apercusMedias.js";
 import { urlPhoto } from "../lib/photos.js";
 import { privatisationsParLieu, seriePrivatisations, totauxPrivatisations } from "../stats/privatisations.js";
 
@@ -254,14 +254,22 @@ async function parHeure(f: Filtres) {
 async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
     SELECT a.id, a.horodatage, a.montant_ttc_cents, a.montant_ht_cents, a.produit_code, a.produit_libelle, a.nb_tirages,
-           a.moyen_paiement::text moyen, a.pikcloud_uuid::text pikcloud_uuid, l.id lieu_id, l.enseigne, b.identifiant
+           a.moyen_paiement::text moyen, a.pikcloud_uuid::text pikcloud_uuid, l.id lieu_id, l.enseigne, b.id borne_id, b.identifiant
     ${FROM_TRANSACTIONS}
     WHERE ${VENDUE} AND ${et([...conditionsVentes(f, "a.jour_local"), ...conditionsLieu(f)])}
     ORDER BY a.horodatage DESC LIMIT 10`;
   // Vignette d'après la table medias, comme la liste des paiements (retour du 13/11) : ce sont des photos de personnes
   const apercus = avecPhotos ? await apercusSeances(rows.map((r) => r.pikcloud_uuid as string | null)) : new Map();
+  // Sans photo reliée par photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : par borne et heure, comme les Paiements
+  const sansPhoto = rows.filter((r) => !(r.pikcloud_uuid && apercus.get(r.pikcloud_uuid as string)?.vignette));
+  const approches = avecPhotos
+    ? await apercusParBorneEtHeure(sansPhoto.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date })))
+    : new Map<bigint, never>();
   return rows.map((r) => ({
-    photoUrl: (r.pikcloud_uuid ? apercus.get(r.pikcloud_uuid as string)?.vignette : null) || urlPhoto(r.pikcloud_uuid as string | null),
+    photoUrl:
+      (r.pikcloud_uuid ? apercus.get(r.pikcloud_uuid as string)?.vignette : null) ||
+      approches.get(BigInt(r.id as bigint))?.vignette ||
+      urlPhoto(r.pikcloud_uuid as string | null),
     id: String(r.id),
     horodatage: r.horodatage as Date,
     montantTtcCents: n(r.montant_ttc_cents),

@@ -80,19 +80,26 @@ function filtresCommuns(f: z.infer<typeof filtresSchema>): Prisma.MediaWhereInpu
  */
 async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtresSchema>, portee: Prisma.TransactionWhereInput) {
   const payees = await seancesPayees(portee);
+  // Médias sans vente reliée par photo_uuid : vente de la même borne juste après la prise de vue (approximatif)
+  const approches = await ventesParBorneEtHeure(base, payees, portee);
   // Séances payées et montant sur les filtres choisis (sans le filtre vente) : une séance compte une fois
   const seances = new Set(
     (await prisma.media.findMany({ where: { ...base, photoUuid: { not: null } }, select: { photoUuid: true }, distinct: ["photoUuid"] }))
       .map((m) => m.photoUuid!)
       .filter((u) => payees.has(u))
   );
-  const ventes = { seancesPayees: seances.size, montantTtcCents: [...seances].reduce((t, u) => t + payees.get(u)!.montantTtcCents, 0) };
+  const ventes = {
+    seancesPayees: seances.size + approches.size,
+    montantTtcCents:
+      [...seances].reduce((t, u) => t + payees.get(u)!.montantTtcCents, 0) + [...approches.values()].reduce((t, v) => t + v.montantTtcCents, 0),
+  };
   const uuidsPayes = [...payees.keys()];
+  const idsApproches = [...approches.keys()];
   const where: Prisma.MediaWhereInput =
     f.vente === "payee"
-      ? { ...base, photoUuid: { in: uuidsPayes } }
+      ? { AND: [base, { OR: [{ photoUuid: { in: uuidsPayes } }, { id: { in: idsApproches } }] }] }
       : f.vente === "sans"
-        ? { AND: [base, { OR: [{ photoUuid: null }, { photoUuid: { notIn: uuidsPayes } }] }] }
+        ? { AND: [base, { OR: [{ photoUuid: null }, { photoUuid: { notIn: uuidsPayes } }] }, { id: { notIn: idsApproches } }] }
         : base;
   const { typeMedia: _type, ...sansType } = base;
   const [total, lignes, types] = await Promise.all([
@@ -114,7 +121,11 @@ async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtre
     ventes,
     types: types.map((t) => t.typeMedia),
     medias: await Promise.all(
-      lignes.map(async (m) => ({ ...(await versClient(m)), lieu: m.lieu, venteSeance: (m.photoUuid && payees.get(m.photoUuid)) || null }))
+      lignes.map(async (m) => ({
+        ...(await versClient(m)),
+        lieu: m.lieu,
+        venteSeance: (m.photoUuid && payees.get(m.photoUuid)) || approches.get(m.id) || null,
+      }))
     ),
   };
 }
@@ -124,6 +135,73 @@ interface VenteSeance {
   montantTtcCents: number;
   paiements: number;
   moyenPaiement: string;
+  /** Rapprochée par borne et heure, faute de photo_uuid commun à la vente et à la photo */
+  approximatif?: boolean;
+}
+
+/** Vraie vente d'une séance : acceptée, débitée, hors cartes de test, pas à 0 € */
+const VENTE_REELLE = { statut: "ACCEPTEE", test: false, montantTtcCents: { gt: 0 }, moyenPaiement: { not: "AUCUN" } } as const;
+// Une séance : prise de vue de quelques secondes à quelques minutes avant le paiement (comme lib/apercusMedias.ts)
+const AVANT_PAIEMENT_MS = 10 * 60_000;
+const APRES_PAIEMENT_MS = 60_000;
+
+/**
+ * Ventes des médias sans vente reliée par photo_uuid (borne qui n'envoie pas le photo_uuid avec la vente, JSON de séance
+ * pas reçu) : chaque vente qui ne retrouve aucun média par son photo_uuid va au média de la même borne dont la prise
+ * de vue est la plus proche, dans [paiement − 10 min, paiement + 1 min]. Comme la page Paiements et la fiche d'un média.
+ * Clé : id du média.
+ */
+async function ventesParBorneEtHeure(
+  base: Prisma.MediaWhereInput,
+  payees: Map<string, VenteSeance>,
+  portee: Prisma.TransactionWhereInput
+): Promise<Map<bigint, VenteSeance>> {
+  const resultat = new Map<bigint, VenteSeance>();
+  const medias = (
+    await prisma.media.findMany({
+      where: { AND: [base, { borneId: { not: null }, datePhoto: { not: null } }, { OR: [{ photoUuid: null }, { photoUuid: { notIn: [...payees.keys()] } }] }] },
+      select: { id: true, borneId: true, datePhoto: true },
+    })
+  ).map((m) => ({ id: m.id, borneId: m.borneId!, instant: m.datePhoto!.getTime() }));
+  if (!medias.length) return resultat;
+  const instants = medias.map((m) => m.instant);
+  const ventes = await prisma.transaction.findMany({
+    where: {
+      ...portee,
+      ...VENTE_REELLE,
+      borneId: { in: [...new Set(medias.map((m) => m.borneId))] },
+      horodatage: { gte: new Date(Math.min(...instants) - APRES_PAIEMENT_MS), lte: new Date(Math.max(...instants) + AVANT_PAIEMENT_MS) },
+    },
+    select: { borneId: true, horodatage: true, pikcloudUuid: true, montantTtcCents: true, moyenPaiement: true },
+    orderBy: { horodatage: "asc" },
+  });
+  // Une vente dont le photo_uuid retrouve un média (même hors filtres) est déjà à sa séance : pas de rapprochement
+  const uuids = [...new Set(ventes.map((v) => v.pikcloudUuid).filter((u): u is string => !!u))];
+  const relies = new Set(
+    uuids.length ? (await prisma.media.findMany({ where: { photoUuid: { in: uuids } }, select: { photoUuid: true }, distinct: ["photoUuid"] })).map((m) => m.photoUuid!) : []
+  );
+  for (const v of ventes) {
+    if (v.pikcloudUuid && relies.has(v.pikcloudUuid)) continue;
+    const paiement = v.horodatage.getTime();
+    let choisi: bigint | null = null;
+    let ecart = Infinity;
+    for (const m of medias) {
+      if (m.borneId !== v.borneId) continue;
+      const delai = paiement - m.instant;
+      if (delai < -APRES_PAIEMENT_MS || delai > AVANT_PAIEMENT_MS) continue;
+      if (Math.abs(delai) < ecart) {
+        choisi = m.id;
+        ecart = Math.abs(delai);
+      }
+    }
+    if (choisi === null) continue;
+    const s = resultat.get(choisi);
+    if (s) {
+      s.montantTtcCents += v.montantTtcCents;
+      s.paiements++;
+    } else resultat.set(choisi, { montantTtcCents: v.montantTtcCents, paiements: 1, moyenPaiement: v.moyenPaiement, approximatif: true });
+  }
+  return resultat;
 }
 
 /**
@@ -133,7 +211,7 @@ interface VenteSeance {
  */
 async function seancesPayees(portee: Prisma.TransactionWhereInput): Promise<Map<string, VenteSeance>> {
   const ventes = await prisma.transaction.findMany({
-    where: { ...portee, statut: "ACCEPTEE", test: false, montantTtcCents: { gt: 0 }, moyenPaiement: { not: "AUCUN" }, pikcloudUuid: { not: null } },
+    where: { ...portee, ...VENTE_REELLE, pikcloudUuid: { not: null } },
     select: { pikcloudUuid: true, montantTtcCents: true, moyenPaiement: true },
     orderBy: { horodatage: "asc" },
   });
