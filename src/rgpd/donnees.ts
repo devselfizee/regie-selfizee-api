@@ -44,6 +44,7 @@ const selection = {
   photoUuid: true,
   email: true,
   prenom: true,
+  telephone: true,
   optinLieu: true,
   optinSelfizee: true,
   lieuId: true,
@@ -78,6 +79,7 @@ function champs(i: Inscription): Champ[] {
   const c: Champ[] = [
     { label: "Adresse e-mail", value: i.email ?? "" },
     { label: "Prénom", value: i.prenom ?? "", contactId: "prenom" },
+    ...(i.telephone ? [{ label: "Téléphone portable", value: i.telephone }] : []),
     { label: `Recevoir les offres de ${lieu}`, value: ouiNon(i.optinLieu), contactId: "optinLieu", options: OUI_NON },
     { label: "Recevoir les actualités de Selfizee", value: ouiNon(i.optinSelfizee), contactId: "optinSelfizee", options: OUI_NON },
   ];
@@ -221,11 +223,11 @@ export async function supprimerEnregistrement(email: string, id: unknown, cible:
   } else if (cible === "data") {
     await prisma.souvenirInscription.update({
       where: { id: i.id },
-      data: { prenom: null, ipTronquee: null, userAgent: null, optinLieu: false, optinSelfizee: false },
+      data: { prenom: null, telephone: null, ipTronquee: null, userAgent: null, optinLieu: false, optinSelfizee: false },
     });
     await journaliser("data_deleted", j, i.lieuId, { photos: false });
     bilan = { deleted: 1, photoKept: 0 };
-    detail = "prénom et traces techniques effacés, consentements retirés";
+    detail = "prénom, téléphone et traces techniques effacés, consentements retirés";
   } else {
     if ((await autresDemandeurs(i)) > 0) {
       throw new HttpError(409, "PHOTO_PARTAGEE", "D'autres personnes ont demandé cette photo : elle ne peut pas être supprimée d'ici. Écrivez à dpo@selfizee.fr.");
