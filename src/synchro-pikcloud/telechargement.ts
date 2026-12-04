@@ -96,6 +96,10 @@ async function traiterData(m: Media): Promise<void> {
       test: m.test || c.testMode,
       numeriqueSeul: c.numeriqueSeul,
       ...(c.nomFichier ? { nomFichier: c.nomFichier } : {}),
+      printerSerial: c.printerSerial,
+      printerModel: c.printerModel,
+      printerQueue: c.printerQueue,
+      printJobs: c.printJobs ? (c.printJobs as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
       brut: c.brut as Prisma.InputJsonValue,
     },
   });

@@ -1720,6 +1720,15 @@ model Media {
   test          Boolean   @default(false)
   brut          Json? // JSON de la séance tel que reçu
 
+  // Imprimante du premier tirage, lue dans le JSON (logiciel de la borne, annoncé le 04/12/2026) : retrouver les photos
+  // d'une imprimante, même échangée ou déplacée d'une borne à l'autre. Mêmes noms que les clés du JSON. Vides pour une
+  // photo non imprimée ou une borne plus ancienne.
+  printerSerial String? @map("printer_serial") // numéro de série ; null quand la machine ne le donne pas
+  printerModel  String? @map("printer_model") // « DNP DS620 »
+  printerQueue  String? @map("printer_queue") // file d'impression sur la borne : distingue deux imprimantes sans numéro
+  // print_jobs : un objet par tirage (date, copies, printer_*), seulement quand le « +1 » est sorti sur une autre imprimante
+  printJobs     Json?   @map("print_jobs")
+
   // Fichier JSON (data)
   dataUrl        String?       @map("data_url")
   dataStatut     FichierStatut @default(ABSENT) @map("data_statut")
@@ -1752,6 +1761,9 @@ model Media {
   @@index([dataStatut])
   @@index([mediaStatut])
   @@index([dateSave])
+  @@index([printerSerial])
+  @@index([borneId, printerQueue])
+  @@index([printJobs(ops: JsonbPathOps)], type: Gin)
   @@map("medias")
 }
 
