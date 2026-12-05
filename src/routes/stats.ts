@@ -254,7 +254,7 @@ async function parHeure(f: Filtres) {
 async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
     SELECT a.id, a.horodatage, a.montant_ttc_cents, a.montant_ht_cents, a.produit_code, a.produit_libelle, a.nb_tirages,
-           a.moyen_paiement::text moyen, a.pikcloud_uuid::text pikcloud_uuid, l.id lieu_id, l.enseigne, b.id borne_id, b.identifiant
+           a.moyen_paiement::text moyen, a.pikcloud_uuid::text pikcloud_uuid, a.transaction_id_module, l.id lieu_id, l.enseigne, b.id borne_id, b.identifiant
     ${FROM_TRANSACTIONS}
     WHERE ${VENDUE} AND ${et([...conditionsVentes(f, "a.jour_local"), ...conditionsLieu(f)])}
     ORDER BY a.horodatage DESC LIMIT 10`;
@@ -263,7 +263,7 @@ async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
   // Sans photo reliée par photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : par borne et heure, comme les Paiements
   const sansPhoto = rows.filter((r) => !(r.pikcloud_uuid && apercus.get(r.pikcloud_uuid as string)?.vignette));
   const approches = avecPhotos
-    ? await apercusParBorneEtHeure(sansPhoto.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date })))
+    ? await apercusParBorneEtHeure(sansPhoto.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date, transactionIdModule: r.transaction_id_module as string })))
     : new Map<bigint, never>();
   return rows.map((r) => ({
     photoUrl:

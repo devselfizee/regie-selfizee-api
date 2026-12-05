@@ -153,9 +153,9 @@ ventesRouter.get(
     // Aperçu de la photo d'après la table medias (photo_uuid), pour qui voit les médias : ce sont des photos de personnes
     const peutVoirMedias = await userCan(req, "medias.view");
     const apercus = peutVoirMedias ? await apercusSeances(ventes.map((v) => v.pikcloudUuid)) : new Map<string, never>();
-    // Sans photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : rapprochement par borne et heure de prise de vue
+    // Sans photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : séance retrouvée par le parcours, sinon par borne et heure
     const sansPhoto = ventes.filter((v) => v.statut !== "REMBOURSEE" && !(v.pikcloudUuid && apercus.get(v.pikcloudUuid)));
-    const approches = peutVoirMedias ? await apercusParBorneEtHeure(sansPhoto.map((v) => ({ id: v.id, borneId: v.borneId, horodatage: v.horodatage }))) : new Map<bigint, never>();
+    const approches = peutVoirMedias ? await apercusParBorneEtHeure(sansPhoto) : new Map<bigint, never>();
     res.json({
       total,
       page: f.page,
@@ -233,7 +233,7 @@ ventesRouter.get(
     const parUuid = photoUuid && peutVoirMedias ? ((await apercusSeances([photoUuid])).get(photoUuid) ?? null) : null;
     // Sans photo_uuid : le média de la même borne pris juste avant le paiement
     const media =
-      parUuid ?? (peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([{ id: v.id, borneId: v.borneId, horodatage: v.horodatage }])).get(v.id) ?? null) : null);
+      parUuid ?? (peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([v])).get(v.id) ?? null) : null);
     res.json({
       ...v,
       id: v.id.toString(),
