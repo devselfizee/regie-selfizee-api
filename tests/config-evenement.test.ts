@@ -70,6 +70,19 @@ describe("config.json d'un événement régie", () => {
     expect(reglagesSchema.parse(r).theme).toBe("cabine");
   });
 
+  it("événement gratuit : le paiement est coupé à la borne, la grille reste dans le fichier", () => {
+    const r = laRuche();
+    expect(generer(r).userSettings.enablePayment).toBe(true);
+    r.tarifs.gratuit = true;
+    const u = generer(r).userSettings;
+    expect(u.enablePayment).toBe(false);
+    expect(u.printPrice).toBe(3.5);
+    expect(controler(r, true)).toContainEqual({ niveau: "avertissement", message: "Événement gratuit : la borne ne fera rien payer, les tirages sont offerts." });
+    // Fiches enregistrées avant : payantes
+    const { gratuit: _, ...tarifs } = laRuche().tarifs;
+    expect(reglagesSchema.parse({ ...laRuche(), tarifs }).tarifs.gratuit).toBe(false);
+  });
+
   it("un prix unique désactive la grille dégressive", () => {
     const r = laRuche();
     r.tarifs.paliers = [{ de: 1, prixCents: 400 }];

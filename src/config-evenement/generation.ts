@@ -152,8 +152,8 @@ export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, 
       showRemainingSheets: true,
       printerAutoDetect: true,
       enablePrintTpeCb: false,
-      // Paiement : terminal Hexapay
-      enablePayment: true,
+      // Paiement : terminal Hexapay ; coupé pour un événement gratuit
+      enablePayment: !t.gratuit,
       payMode: "hexapay",
       hexaDir: "C:/Hexapay/",
       // Tarifs (écran 3)

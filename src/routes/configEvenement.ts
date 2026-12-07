@@ -40,6 +40,7 @@ function garderLesPrix(nouveaux: Reglages, avant: Reglages): Reglages {
     tarifs: {
       ...nouveaux.tarifs,
       herite: a.herite,
+      gratuit: a.gratuit,
       paliers: a.paliers,
       palierMisEnAvant: a.palierMisEnAvant,
       libelleMisEnAvant: a.libelleMisEnAvant,
@@ -186,6 +187,7 @@ configEvenementRouter.get(
             heureDebut: r.lieu.heureDebut, heureFin: r.lieu.heureFin,
             // Reprend les tarifs du lieu (chaîne d'héritage de l'onglet Configuration)
             tarifsHerites: r.tarifs.herite,
+            gratuit: r.tarifs.gratuit,
             // Tarifs pratiqués par l'événement (ceux du lieu s'il en hérite), affichés dans la liste
             tarifs: { paliers, palierMisEnAvant, libelleMisEnAvant, plusUnCents, numeriqueCents },
             version: e.version, publieeLe: e.publieeLe, modifieDepuisPublication: aRepublier(e, contexte),
@@ -261,7 +263,8 @@ configEvenementRouter.post(
     const reglages: Reglages = {
       ...base,
       lieu: { ...base.lieu, dateDebut: saisie.dateDebut, dateFin: saisie.dateFin, heureDebut: saisie.heureDebut, heureFin: saisie.heureFin },
-      tarifs: { ...base.tarifs, herite: true },
+      // Payant, aux tarifs du lieu, même si l'événement par défaut est gratuit
+      tarifs: { ...base.tarifs, herite: true, gratuit: false },
       gabarits: { choisis: [], accueil: [] },
     };
     const e = await creerEvenement({ lieuId, habituel: false, nom: saisie.nom, reglages });

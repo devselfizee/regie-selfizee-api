@@ -81,6 +81,9 @@ export const reglagesSchema = z
       // Reprendre les tarifs du lieu (ses tarifs propres, sinon ceux de base du parc) : la grille
       // ci-dessous est alors remplacée à la lecture. Faux pour les fiches enregistrées avant.
       herite: z.boolean().default(false),
+      // Événement gratuit (demande de Paul, 07/12/2026) : la borne ne fait rien payer (enablePayment à faux).
+      // La grille reste enregistrée, elle resservira si l'événement redevient payant.
+      gratuit: z.boolean().default(false),
       ...grilleSchema.shape,
       codesPromo: z.boolean(),
       jeu: z.object({
@@ -159,6 +162,7 @@ export function reglagesParDefaut(lieu: { enseigne: string; ville: string | null
     gabarits: { choisis: [], accueil: [] },
     tarifs: {
       herite: true,
+      gratuit: false,
       ...GRILLE_DEFAUT,
       codesPromo: true,
       jeu: { actif: true, lots: { free: 5, pct50: 10, pct30: 35, none: 50 }, maxLotsParJour: 50 },
@@ -203,6 +207,7 @@ export function controler(r: Reglages, aDesHoraires: boolean): Controle[] {
   }
 
   for (const m of erreursGrille(r.tarifs)) erreur(m);
+  if (r.tarifs.gratuit) avertir("Événement gratuit : la borne ne fera rien payer, les tirages sont offerts.");
 
   const lots = r.tarifs.jeu.lots;
   if (r.tarifs.jeu.actif) {
