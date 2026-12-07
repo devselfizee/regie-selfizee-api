@@ -7,6 +7,7 @@ import { peutEtreApporteur } from "../src/routes/apporteurs.js";
 import { compteRegieAdmis, lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
 import { utilisateurSuperAdmin } from "../src/lib/superAdmin.js";
 import { CLES, DROITS_COMPTES_REGIE } from "../src/permissions/schema.js";
+import { perimetreVentes } from "../src/routes/ventes.js";
 
 // Comptes clients de la Régie, realm « regie » (option 2 du 20/11/2026)
 
@@ -190,5 +191,17 @@ describe("client qui est aussi apporteur (03/12/2026)", () => {
       if (avant === undefined) delete process.env.REGIE_PROFIL_APPORTEUR;
       else process.env.REGIE_PROFIL_APPORTEUR = avant;
     }
+  });
+});
+
+describe("paiements : un client ne voit que les ventes de ses lieux (07/12/2026)", () => {
+  const req = (u: Record<string, unknown>) => ({ utilisateur: { id: 1, email: "", nom: "", prenom: "", role: "ADMIN", ...u } }) as never;
+  it("compte client : ses lieux, même aucun", () => {
+    expect(perimetreVentes(req({ compte: "REGIE", voitTousLieux: false, lieuIds: [3, 7] }))).toEqual({ lieuId: { in: [3, 7] } });
+    expect(perimetreVentes(req({ compte: "REGIE", voitTousLieux: false, lieuIds: [] }))).toEqual({ lieuId: { in: [] } });
+  });
+  it("commercial : ses lieux ; tous les lieux : pas de filtre", () => {
+    expect(perimetreVentes(req({ compte: "KONITYS", voitTousLieux: false, lieuIds: [] }))).toEqual({ lieu: { commercialId: 1 } });
+    expect(perimetreVentes(req({ compte: "KONITYS", voitTousLieux: true, lieuIds: [] }))).toEqual({});
   });
 });
