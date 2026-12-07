@@ -162,14 +162,14 @@ lieu ». Tant qu'il a au moins un lieu d'apport, les droits du profil apporteur 
 | `REGIE_PROFILS_CLIENTS` | ids des profils clients, séparés par des virgules |
 | `REGIE_PROFIL_APPORTEUR` | id du profil « Régie – apporteur d'affaires » (apporteurs invités dans le realm `regie`) |
 | `APP_URL` | déjà posée : URL du front des salariés |
-| `APP_URL_CLIENTS` | adresse des clients, ex. `https://regie-client.orkessidev.com` : le lien de l'invitation y ramène (vide : `APP_URL/?compte=client`) |
+| `APP_URL_CLIENTS` | adresse des clients, ex. `https://regie-client.orkessidev.com` : le lien de l'invitation y ramène (vide : pas de retour vers la Régie après l'invitation) |
 | `CORS_ORIGIN` | ajouter l'adresse des clients aux origines déjà listées (séparées par des virgules) |
 
 ### Front (build)
 | Variable | Valeur |
 |---|---|
 | `NEXT_PUBLIC_KEYCLOAK_REGIE_REALM` | `regie` (vide : l'accueil envoie tout le monde vers la connexion salarié) |
-| `NEXT_PUBLIC_DOMAINE_CLIENTS` | domaine des clients, ex. `regie-client.orkessidev.com` : sur ce domaine, connexion client directe ; sur l'autre, connexion salarié directe. Vide : une seule adresse, l'accueil demande l'e-mail |
+| `NEXT_PUBLIC_DOMAINE_CLIENTS` | domaine des clients, ex. `regie-client.orkessidev.com` : sur ce domaine, connexion client directe ; sur l'autre, connexion salarié directe. Vide : **les clients ne peuvent pas se connecter** (plus de page d'accueil qui demande l'e-mail depuis le 07/12/2026) |
 
 ### Deux adresses (02/12/2026)
 Le même front répond sur deux domaines : `regie-selfizee.…` pour les salariés (realm `konitys`) et `regie-client.…`

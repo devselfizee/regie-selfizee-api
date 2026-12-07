@@ -11,14 +11,12 @@ const KEYCLOAK_URL = () => (process.env.KEYCLOAK_URL || "").trim().replace(/\/+$
 const REALM = () => (process.env.KEYCLOAK_REGIE_REALM || "").trim();
 // Client public du front dans le realm « regie » : le lien de l'invitation ramène sur la Régie
 const CLIENT_FRONT = () => (process.env.KEYCLOAK_REGIE_FRONT_CLIENT_ID || "regie-selfizee").trim();
-const APP_URL = () => (process.env.APP_URL ?? "").trim().replace(/\/+$/, "");
 // Adresse réservée aux clients (02/12/2026, ex. https://regie-client.orkessidev.com) : le lien de l'invitation y ramène
 const APP_URL_CLIENTS = () => (process.env.APP_URL_CLIENTS ?? "").trim().replace(/\/+$/, "");
 
-/** Retour après l'invitation : l'adresse des clients si elle existe, sinon l'adresse commune avec ?compte=client */
+/** Retour après l'invitation : l'adresse des clients (seule adresse où un client peut se connecter depuis le 07/12/2026) */
 export function retourInvitation(): string | null {
-  if (APP_URL_CLIENTS()) return `${APP_URL_CLIENTS()}/`;
-  return APP_URL() ? `${APP_URL()}/?compte=client` : null;
+  return APP_URL_CLIENTS() ? `${APP_URL_CLIENTS()}/` : null;
 }
 const ACTIONS = ["UPDATE_PASSWORD", "VERIFY_EMAIL"];
 // Validité du lien d'invitation : 7 jours
