@@ -56,8 +56,10 @@ const ligne = () =>
   }) as unknown as Prisma.TransactionGetPayload<object>;
 
 describe("avenant n° 2 : schéma", () => {
-  it("accepte carte_derniers_chiffres à 4 chiffres et un pikcloud_uuid de 32 hexadécimaux", () => {
+  it("accepte carte_derniers_chiffres à 4 chiffres et un pikcloud_uuid de 32 hexadécimaux, ou de 64 (logiciel 2.0)", () => {
     expect(validerTransaction(renvoyee())).toBe(true);
+    expect(validerTransaction({ ...renvoyee(), pikcloud_uuid: "b8f649fa".repeat(8) })).toBe(true);
+    expect(validerTransaction({ ...renvoyee(), pikcloud_uuid: "b8f649fa".repeat(7) })).toBe(false);
   });
   it("refuse 5 chiffres, une lettre, ou avec des espèces", () => {
     expect(validerTransaction({ ...renvoyee(), carte_derniers_chiffres: "95260" })).toBe(false);
@@ -76,7 +78,7 @@ describe("avenant n° 2 : renvoi d'une vente déjà reçue", () => {
       referenceMonetique: "468123",
       referenceSequence: "000001",
       carteFin: "9526",
-      pikcloudUuid: "3f4b5c6d7e8f4c1e9d2a0f8c1c2e5b7a",
+      pikcloudUuid: "3f4b5c6d-7e8f-4c1e-9d2a-0f8c1c2e5b7a", // forme canonique, comme medias.photo_uuid
     });
   });
   it("simple doublon quand rien de nouveau", () => {

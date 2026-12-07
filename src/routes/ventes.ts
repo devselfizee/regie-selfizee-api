@@ -11,7 +11,7 @@ import { sha256Payload } from "../ingestion/journal.js";
 import { urlPhoto } from "../lib/photos.js";
 import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
 import { lienPageSouvenir } from "../config-evenement/generation.js";
-import { codesBooth, lienBooth, raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
+import { lienBooth, raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente } from "../codes/codes.js";
 
@@ -260,12 +260,9 @@ ventesRouter.get(
     // Média de la séance (table medias) : vignette tout de suite, fichier en grand lu par l'écran avec le jeton
     const peutVoirMedias = await userCan(req, "medias.view");
     const parUuid = photoUuid && peutVoirMedias ? ((await apercusSeances([photoUuid])).get(photoUuid) ?? null) : null;
-    // Séance d'un événement booth (code du parcours inconnu de la Régie) : photo chez Booth (docs/photos-booth-dans-regie.md)
-    const uuidBooth = parcours?.photoUuid ?? v.pikcloudUuid;
-    const booth: SeanceBooth | null =
-      !parUuid && peutVoirMedias && v.statut !== "REMBOURSEE" && parcours && uuidBooth && (await codesBooth([parcours.evenement])).has(parcours.evenement)
-        ? { code: parcours.evenement, photoUuid: uuidBooth }
-        : null;
+    // Séance d'un événement booth (code du parcours inconnu de la Régie) : photo chez Booth, photo_uuid retrouvé chez Booth
+    // par l'heure si la borne ne l'a pas envoyé (docs/photos-booth-dans-regie.md)
+    const booth: SeanceBooth | null = !parUuid && peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await seancesBooth([v])).get(v.id) ?? null) : null;
     // Sans photo_uuid : le média de la même borne pris juste avant le paiement (jamais pour une séance booth : ce serait une autre)
     const media =
       parUuid ?? (peutVoirMedias && !booth && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([v])).get(v.id) ?? null) : null);
@@ -293,7 +290,7 @@ ventesRouter.get(
       rembourseCents: v.derivees.reduce((s, r) => s + r.montantTtcCents, 0),
       seance: { code: seance, paiements: paiementsSeance.map((p) => ({ ...p, id: p.id.toString() })) },
       parcours,
-      photoUuid,
+      photoUuid: photoUuid ?? booth?.photoUuid ?? null,
       photoUrl: media?.vignette ?? (booth ? vignetteBooth(booth) : null) ?? urlPhoto(photoUuid),
       media,
       pageSouvenir,

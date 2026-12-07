@@ -455,6 +455,101 @@ describe("galerie : créneau booth", () => {
     expect(appels).toHaveLength(0);
   });
 
+  // La borne (logiciel 2.0) n'envoie pas toujours le photo_uuid d'une séance booth (C95, LIBM, 06/12/2026) : retrouvé chez
+  // Booth par la borne et l'heure du parcours, puis gardé dans le parcours
+  const seanceSansUuid = async (code: string, debut: string, secondes: number) => {
+    const lot = await prisma.importLot.create({ data: { source: "API", type: "PARCOURS", payloadSha256: "4".repeat(64), payload: {}, statut: "OK" } });
+    const parcoursId = `S12-20261105-${code}`;
+    const fin = new Date(new Date(debut).getTime() + secondes * 1000);
+    await prisma.parcours.create({
+      data: {
+        borneId: borneS12, parcoursId, importId: lot.id, lieuId: lieuA, evenement: "LIBM", kit: "nightlife", photoUuid: null,
+        debut: new Date(debut), fin, jourLocal: new Date("2026-11-05T00:00:00Z"), heureLocale: 22, dureeS: secondes, issue: "validee", etapes: {}, photos: 4, tirages: 1, brut: {},
+      },
+    });
+    const typeModule = await prisma.typeModulePaiement.findFirstOrThrow();
+    await prisma.transaction.create({
+      data: {
+        borneId: borneS12, transactionIdModule: `${parcoursId}-1`, lieuId: lieuA, horodatage: fin, offsetMinutes: 60, jourLocal: new Date("2026-11-05T00:00:00Z"),
+        montantTtcCents: 350, tauxTvaBp: 2000, montantHtCents: 292, statut: "ACCEPTEE", typeModuleId: typeModule.id, moyenPaiement: "CB", produitCode: "PHOTO", nbTirages: 1,
+        logicielVersion: "2.0.3495", importId: lot.id,
+      },
+    });
+    return { parcoursId, venteId: await venteId(`${parcoursId}-1`) };
+  };
+  const photoBooth = (uuid: string, borne: string, date: string, type = "photo") => ({ uuid, borne, date_photo: date, type_media: type, url_photo: null, url_vignette: null, count_print: 1, test: false });
+
+  it("vente booth sans photo_uuid : retrouvé chez Booth par l'heure du parcours, gardé dans le parcours, demandé une seule fois", async () => {
+    const trouvee = "e5f6".repeat(16);
+    const avec = await seanceSansUuid("BTH002", "2026-11-05T21:30:00Z", 90);
+    const sans = await seanceSansUuid("BTH003", "2026-11-05T21:40:00Z", 60);
+    const liste = {
+      total: 4, page: 1, par_page: 100,
+      photos: [
+        photoBooth("aaaa".repeat(16), "S12", "2026-11-05 22:30:45", "video"), // même séance, mais la photo passe avant
+        photoBooth(trouvee, "S12", "2026-11-05 22:30:40"), // dans la séance BTH002 (22:30:00 → 22:31:30, heure de Paris)
+        photoBooth("bbbb".repeat(16), "S12", "2026-11-05 22:35:00"), // entre deux séances
+        photoBooth("cccc".repeat(16), "S99", "2026-11-05 22:40:10"), // autre borne pendant BTH003
+      ],
+    };
+
+    reponseBooth(liste);
+    const d = (await admin.get(`/api/ventes/${avec.venteId}`).expect(200)).body;
+    expect(d).toMatchObject({ photoBooth: true, photoUuid: trouvee, photoUrl: `https://booth.exemple.fr/p-vignette/LIBM/${trouvee}`, lienBooth: `https://booth.exemple.fr/p/LIBM/${trouvee}` });
+    expect(appels).toHaveLength(1);
+    expect(Object.fromEntries(appels[0].url.searchParams)).toEqual({ code: "LIBM", bornes: "S12", du: "2026-11-05 22:30:00", au: "2026-11-05 22:31:30", page: "1", par_page: "100" });
+    expect(appels[0].jeton).toBe("secret-booth");
+    expect((await prisma.parcours.findFirstOrThrow({ where: { parcoursId: avec.parcoursId } })).photoUuid).toBe(trouvee);
+
+    // Séance sans photo chez Booth : reste une séance booth (jamais rapprochée d'une photo de la Régie), la raison le dit
+    reponseBooth(liste);
+    const s = (await admin.get(`/api/ventes/${sans.venteId}`).expect(200)).body;
+    expect(s).toMatchObject({ photoBooth: true, photoUrl: null, lienBooth: null, media: null, raisonSansPhoto: "Photo pas trouvée chez Booth (événement booth LIBM)" });
+    expect(appels).toHaveLength(1);
+    expect((await prisma.parcours.findFirstOrThrow({ where: { parcoursId: sans.parcoursId } })).photoUuid).toBeNull();
+
+    // Ensuite, plus d'appel : l'une est gardée dans le parcours, l'autre n'est redemandée qu'après 10 minutes
+    reponseBooth(liste);
+    const lignes = (await admin.get(`/api/ventes?lieuId=${lieuA}&type=tout&cartes=toutes`).expect(200)).body.lignes;
+    const ligne = (id: string) => lignes.find((l: { transactionIdModule: string }) => l.transactionIdModule === id);
+    expect(ligne(`${avec.parcoursId}-1`)).toMatchObject({ photoBooth: true, photoUrl: `https://booth.exemple.fr/p-vignette/LIBM/${trouvee}` });
+    expect(ligne(`${sans.parcoursId}-1`)).toMatchObject({ photoBooth: true, photoUrl: null, raisonSansPhoto: "Photo pas trouvée chez Booth (événement booth LIBM)" });
+    expect(appels).toHaveLength(0);
+  });
+
+  it("Booth en panne pendant la recherche : la vente s'affiche quand même, sans photo", async () => {
+    const v = await seanceSansUuid("BTH004", "2026-11-05T21:45:00Z", 60);
+    reponseBooth("erreur", 500);
+    const d = (await admin.get(`/api/ventes/${v.venteId}`).expect(200)).body;
+    expect(d).toMatchObject({ photoBooth: true, photoUrl: null, raisonSansPhoto: "Photo pas trouvée chez Booth (événement booth LIBM)" });
+    expect(appels).toHaveLength(1);
+    // Pas configuré (secret absent) : aucun appel
+    delete process.env.BOOTH_API_TOKEN;
+    const autre = await seanceSansUuid("BTH005", "2026-11-05T21:50:00Z", 60);
+    reponseBooth({ total: 0, page: 1, par_page: 100, photos: [] });
+    expect((await admin.get(`/api/ventes/${autre.venteId}`).expect(200)).body.photoBooth).toBe(true);
+    expect(appels).toHaveLength(0);
+  });
+
+  it("sans photo_uuid, un code qui n'est pas programmé comme booth (événement de la Régie supprimé) n'est pas cherché chez Booth", async () => {
+    const v = await seanceSansUuid("BTH007", "2026-11-05T21:55:00Z", 60);
+    await prisma.parcours.updateMany({ where: { parcoursId: v.parcoursId }, data: { evenement: "RZZZ" } });
+    reponseBooth({ total: 0, page: 1, par_page: 100, photos: [] });
+    const d = (await admin.get(`/api/ventes/${v.venteId}`).expect(200)).body;
+    expect(d.photoBooth).toBe(false);
+    expect(d.raisonSansPhoto).not.toMatch(/Booth/);
+    expect(appels).toHaveLength(0);
+  });
+
+  it("galerie : une photo relie la séance sans photo_uuid de sa vente, marquée vendue", async () => {
+    const v = await seanceSansUuid("BTH006", "2026-11-05T21:50:00Z", 60);
+    const uuid = "d7e8".repeat(16);
+    reponseBooth({ total: 1, page: 1, par_page: 48, photos: [photoBooth(uuid, "S12", "2026-11-05 22:50:30")] });
+    const r = (await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(200)).body;
+    expect(r.photos[0]).toMatchObject({ uuid, vendue: true });
+    expect((await prisma.parcours.findFirstOrThrow({ where: { parcoursId: v.parcoursId } })).photoUuid).toBe(uuid);
+  });
+
   it("Booth pas à jour, en panne ou pas configuré : erreur claire ; créneau d'un autre lieu, lieu hors périmètre ou sans medias.view : 404", async () => {
     reponseBooth("<html>Page introuvable</html>", 404);
     expect((await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(502)).body.error).toBe("BOOTH_INDISPONIBLE");

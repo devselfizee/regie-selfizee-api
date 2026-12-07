@@ -15,8 +15,9 @@
 - Ses photos partent chez Booth. PikCloud les aiguille d'après la clé `platform` du JSON de séance, et le contrat des
   bornes (`mise-a-jour-evenements-bornes.md`) dit que les médias d'un événement booth restent chez booth.
 - Ses ventes, elles, arrivent dans la Régie. Le parcours de la séance donne le code de l'événement
-  (`parcours.evenement`) et le `photo_uuid` (`parcours.photo_uuid`) ; la vente le porte parfois aussi
-  (`transactions.pikcloud_uuid`).
+  (`parcours.evenement`). Le `photo_uuid` devrait venir avec le parcours (`parcours.photo_uuid`) ou avec la vente
+  (`transactions.pikcloud_uuid`), mais **la borne ne l'envoie pas** : constaté le 07/12 sur la C95 (logiciel
+  2.0.3495), ni dans le parcours ni dans les ventes. Voir 4, « photo_uuid retrouvé chez Booth ».
 - Résultat :
   - dans la Régie, la vente n'a ni photo ni aperçu (« La borne C95 n'a jamais envoyé de photo à la Régie ») ;
   - la galerie du lieu ne montre rien pour ces créneaux.
@@ -219,14 +220,39 @@ curl -i "$BOOTH/api/regie/photos?code=LIBM"
 ordre :
 1. un média de la Régie par `photo_uuid` (existant) ;
 2. **une photo Booth** (nouveau). Si le code de la séance (`parcours.evenement`) n'est pas un événement de la Régie,
-   `photoUrl` vaut `BOOTH_URL/p-vignette/{code}/{photo_uuid}`. Il n'y a aucun appel à Booth : c'est juste une adresse ;
-3. un média de la Régie par borne et heure (approximatif, existant).
+   `photoUrl` vaut `BOOTH_URL/p-vignette/{code}/{photo_uuid}`. Une fois le `photo_uuid` connu, il n'y a aucun appel à
+   Booth : c'est juste une adresse ;
+3. un média de la Régie par borne et heure (approximatif, existant), **jamais pour une séance booth** : ce serait la
+   photo d'une autre séance.
 
-Une photo Booth est marquée `source: "booth"`. Le détail d'un paiement ajoute `lienBooth`, qui vaut
+Une séance booth est marquée `photoBooth: true`. Le détail d'un paiement ajoute `lienBooth`, qui vaut
 `BOOTH_URL/p/{code}/{photo_uuid}` (la page de la photo chez Booth).
 
-**Raison « sans photo » :** pour une séance booth, « Photo chez Booth (événement booth {code}) » au lieu de
-« événement non relié à la Régie ».
+**Raison « sans photo » :** pour une séance booth, « Photo pas trouvée chez Booth (événement booth {code}) » (sans
+`BOOTH_URL` : « Photo chez Booth (événement booth {code}), pas affichable ici ») au lieu de « événement non relié à
+la Régie ».
+
+**photo_uuid retrouvé chez Booth (07/12) :** la borne n'envoyant pas le `photo_uuid` (voir 1), la Régie le cherche dans
+la liste de Booth (route 3.4, secret) :
+- seulement pour un code programmé comme booth sur un lieu (`evenements_booth`) : la séance sans `photo_uuid` d'un
+  événement de la Régie supprimé depuis garde son rapprochement par l'heure ;
+- même code, même borne, photo prise entre le début et la fin du parcours, bornes comprises. Les deux heures viennent
+  de l'horloge de la borne, qui ne fait qu'une séance à la fois. Plusieurs photos dans la séance : la photo plutôt que
+  la vidéo, puis la première ;
+- un appel par code et par borne pour toutes les séances à chercher d'une page (100 photos par page, 5 pages au plus) ;
+- l'identifiant trouvé est **écrit dans `parcours.photo_uuid`** : seul l'identifiant est gardé, la photo reste chez
+  Booth. La séance n'est plus cherchée ensuite ;
+- une séance sans photo chez Booth n'est redemandée qu'après 10 minutes (1 minute si Booth ne répond pas) ; la vente
+  s'affiche toujours, sans photo ;
+- la galerie d'un créneau fait le chemin inverse : chaque photo d'une page relie la séance sans `photo_uuid` dont elle
+  tombe dans le parcours, ce qui marque aussitôt les photos vendues.
+
+**Format du photo_uuid (07/12) :** le logiciel 2.0 génère une empreinte de 64 hexadécimaux. Les schémas des ventes
+(`pikcloud_uuid`) et des parcours (`photo_uuid`) l'acceptent désormais, en plus de l'UUID avec ou sans tirets ;
+`transactions.pikcloud_uuid` passe en texte (64 caractères au plus), comme `medias.photo_uuid` le 16/11. À la
+réception, un UUID est ramené à sa forme canonique et une empreinte est gardée en minuscules : même clé partout. Avant,
+une vente ou un parcours avec une empreinte aurait été refusé en entier. Quand la borne enverra le `photo_uuid`, la
+recherche chez Booth ne servira plus.
 
 **Galerie :** nouvelle route `GET /api/lieux/:id/medias/booth/:bid?du=&au=&page=` (`src/routes/medias.ts`, logique dans
 `src/lib/photosBooth.ts`). Le résumé de la galerie (`/api/lieux/:id/medias/resume`) liste aussi les créneaux booth du
@@ -265,7 +291,9 @@ lieu (`booth`), pour le sélecteur.
 1. **Booth, en dev :** 3.2 et 3.3. Cela suffit pour les aperçus des ventes.
 2. **Régie :** les aperçus des ventes, testables dès que `/p-vignette/…` répond.
 3. **Booth puis Régie :** 3.4 et la galerie.
-4. **Essai :** la vente C95 de LIBM du 06/12 à 02:16 (séance 6H2UNW) doit montrer son aperçu.
+4. **Essai :** la vente C95 de LIBM du 06/12 à 02:16 (séance 6H2UNW) doit montrer son aperçu. Premier essai du 07/12 :
+   pas d'aperçu, la borne n'envoie pas le `photo_uuid` ; d'où la recherche chez Booth par l'heure (4). Sa photo chez
+   Booth : `b8f649fa…`, prise à 02:15:40, dans la séance (02:15:13 → 02:16:41).
 5. **Prod :** Booth d'abord, la Régie ensuite.
 
 ## 6. Limites acceptées
@@ -281,3 +309,5 @@ lieu (`booth`), pour le sélecteur.
 
 - ~~Quelle instance de Booth la Régie de dev doit-elle lire ?~~ Booth prod, en dev comme en prod (réponse de Booth du
   07/12).
+- **Équipe borne :** envoyer le `photo_uuid` dans le parcours (et `pikcloud_uuid` avec la vente), y compris pour un
+  événement booth. La Régie accepte l'empreinte de 64 caractères depuis le 07/12.

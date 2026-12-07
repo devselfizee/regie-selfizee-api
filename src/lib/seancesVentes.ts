@@ -6,8 +6,8 @@ import { seanceDeVente } from "../codes/codes.js";
 // Paiements, pour qu'elles disent toutes la même chose (retour de Seb du 04/12 : « on ne sait plus qui est payé ») :
 // 1. le photo_uuid envoyé avec la vente (transactions.pikcloud_uuid) ;
 // 2. sinon le parcours de la séance : même borne, identifiant de vente = code de séance + « -n »
-//    (S352-20261204-ZURV9N-2 → parcours S352-20261204-ZURV9N), dont le photo_uuid est celui de la photo ;
-//    c'est le seul lien quand la borne envoie une empreinte de 64 caractères, que pikcloud_uuid (type uuid) refuse ;
+//    (S352-20261204-ZURV9N-2 → parcours S352-20261204-ZURV9N), dont le photo_uuid est celui de la photo (pour un
+//    événement booth sans photo_uuid envoyé : retrouvé chez Booth par l'heure, voir lib/photosBooth.ts) ;
 // 3. sinon, par la borne et l'heure (approximatif) : voir rapprocherParHeure.
 
 /** Vraie vente d'une séance : acceptée, débitée, hors cartes de test, pas à 0 € */
@@ -68,12 +68,11 @@ export async function photoUuidsDesVentes(ventes: { id: bigint; borneId: number;
  * Ventes des séances de ces photo_uuid (par l'un ou l'autre lien), chacune une fois, avec le photo_uuid de sa séance.
  * `where` : filtre en plus (périmètre des lieux, vraies ventes…).
  */
-export async function ventesDesSeances(photoUuids: string[], where: Prisma.TransactionWhereInput, estUuid: (u: string) => boolean): Promise<(VenteDeSeance & { photoUuid: string })[]> {
+export async function ventesDesSeances(photoUuids: string[], where: Prisma.TransactionWhereInput): Promise<(VenteDeSeance & { photoUuid: string })[]> {
   const uuids = [...new Set(photoUuids)];
   if (!uuids.length) return [];
-  const parUuid = uuids.filter(estUuid);
   const [directes, parcours] = await Promise.all([
-    parUuid.length ? prisma.transaction.findMany({ where: { AND: [where, { pikcloudUuid: { in: parUuid } }] }, select: SELECTION_VENTE_SEANCE }) : Promise.resolve([]),
+    prisma.transaction.findMany({ where: { AND: [where, { pikcloudUuid: { in: uuids } }] }, select: SELECTION_VENTE_SEANCE }),
     prisma.parcours.findMany({ where: { photoUuid: { in: uuids } }, select: { borneId: true, parcoursId: true, photoUuid: true, debut: true, fin: true } }),
   ]);
   const vues = new Set<bigint>();

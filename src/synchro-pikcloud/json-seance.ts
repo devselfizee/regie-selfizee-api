@@ -106,10 +106,6 @@ export function adressesPartage(brut: unknown): string[] {
 }
 
 const EMPREINTE = /^[0-9a-f]{64}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/** Vrai pour un UUID canonique : seule forme que les colonnes encore en type uuid (transactions.pikcloud_uuid) acceptent. */
-export const estUuid = (v: string | null | undefined): v is string => !!v && UUID.test(v);
 
 /**
  * Identifiant de séance tel que la borne l'écrit dans photo_uuid : un UUID (ramené à sa forme canonique), ou

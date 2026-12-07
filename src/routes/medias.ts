@@ -9,7 +9,6 @@ import { EXTENSIONS_VIDEO, extensionDuChemin, lireBuffer, lireFlux, mimeDe } fro
 import { FUSEAU_METIER } from "../lib/temps.js";
 import { declencherTelechargement } from "../synchro-pikcloud/telechargement.js";
 import { lienPageSouvenir } from "../config-evenement/generation.js";
-import { estUuid } from "../synchro-pikcloud/json-seance.js";
 import { photosCreneauBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import {
@@ -216,7 +215,7 @@ async function ventesParBorneEtHeure(
  */
 async function seancesPayees(base: Prisma.MediaWhereInput, portee: Prisma.TransactionWhereInput): Promise<Map<string, VenteSeance>> {
   const uuids = (await prisma.media.findMany({ where: { ...base, photoUuid: { not: null } }, select: { photoUuid: true }, distinct: ["photoUuid"] })).map((m) => m.photoUuid!);
-  const ventes = await ventesDesSeances(uuids, { ...portee, ...VENTE_REELLE }, estUuid);
+  const ventes = await ventesDesSeances(uuids, { ...portee, ...VENTE_REELLE });
   return cumulerVentes(ventes.map((v) => ({ ...v, cle: v.photoUuid })));
 }
 
@@ -405,7 +404,7 @@ mediasRouter.get(
     // Ventes de la séance (photo_uuid envoyé avec la vente, ou parcours de la séance), tentatives comprises
     const [ventesSeance, parcours] = m.photoUuid
       ? await Promise.all([
-          ventesDesSeances([m.photoUuid], { statut: { not: "REMBOURSEE" } }, estUuid),
+          ventesDesSeances([m.photoUuid], { statut: { not: "REMBOURSEE" } }),
           prisma.parcours.findFirst({ where: { photoUuid: m.photoUuid }, select: { id: true, issue: true, dureeS: true, tirages: true } }),
         ])
       : [[], null];

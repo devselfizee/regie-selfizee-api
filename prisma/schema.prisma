@@ -692,7 +692,7 @@ model Transaction {
   encaissement       Encaissement? // schéma 1.1, ventes acceptées
   motif              MotifStatut? // schéma 1.1 : précise annulé / expiré / refusé
   gratuite           Gratuite? // schéma 1.1 : séance à 0 €
-  pikcloudUuid       String?       @map("pikcloud_uuid") @db.Uuid // photo côté PikCloud (photo_uuid)
+  pikcloudUuid       String?       @map("pikcloud_uuid") @db.VarChar(64) // photo côté PikCloud (photo_uuid) : UUID canonique ou empreinte de 64 hexadécimaux (logiciel 2.0)
   // 4 derniers chiffres de la carte (ticket du terminal), pour une réclamation ou un relevé ; admin seulement
   carteFin           String?       @map("carte_fin") @db.Char(4)
   // Code de remise saisi sur la borne pour cette vente (retour de Sébastien du 13/11), normalisé ; pas de clé
@@ -1384,7 +1384,7 @@ model Parcours {
   evenement            String
   kit                  String
   codeSeance           String?  @map("code_seance") // lien avec les ventes : <borne>-<AAAAMMJJ>-<code>
-  photoUuid            String?  @map("photo_uuid") // lien avec la page souvenir (PikCloud)
+  photoUuid            String?  @map("photo_uuid") // lien avec la page souvenir (PikCloud) ; événement booth sans photo_uuid envoyé : retrouvé chez Booth par l'heure (lib/photosBooth.ts)
   debut                DateTime @db.Timestamptz(3)
   fin                  DateTime @db.Timestamptz(3)
   jourLocal            DateTime @map("jour_local") @db.Date

@@ -26,6 +26,8 @@ La synchronisation est **directe : borne → plateforme de suivi**, sans passer 
 **Nouveautés du 28/10/2026** (avenant n° 2 à la synchronisation des ventes) :
 - **Carte** : champ facultatif `carte_derniers_chiffres` (4 chiffres, jamais avec `especes`, `aucun` ou `web`), même donnée que `carte_fin`, qui reste accepté.
 - **`pikcloud_uuid`** : 32 hexadécimaux sans tirets (jeton du QR du kit nightlife) ou UUID avec tirets, envoyé tel quel.
+  Depuis le 07/12/2026, aussi l'empreinte de 64 hexadécimaux du logiciel 2.0 (même valeur que le `photo_uuid` du JSON
+  de séance), ici comme dans le `photo_uuid` des parcours.
 - **Renvoi d'une vente déjà reçue** : il **complète** la ligne au lieu d'être rejeté (voir `doublons` dans la réponse).
 
 ## 1. Vue d'ensemble
@@ -126,7 +128,7 @@ Content-Type: application/json
 | `reference_monetique` | non | **Numéro d'autorisation** du ticket (`NO AUTO`, 6 chiffres) ou identifiant de paiement Stripe (`pi_…`) : clé du rapprochement avec les relevés du prestataire. Absent pour un refus, une annulation, une expiration. **Interdit pour les espèces et les séances gratuites.** |
 | `reference_sequence` | non | Numéro de séquence du terminal (6 chiffres). |
 | `gratuite` | non | Séance à 0 € : `mode_gratuit`, `code_staff`, `degrade` (terminal en panne, tirage offert), `reimpression` ou `sans_tirage` (photo enregistrée sans tirage ni paiement : voie numérique seule ou « non merci » sur l'offre). Exige `moyen_paiement` = `aucun`. |
-| `pikcloud_uuid` | non | Identifiant de la photo côté PikCloud (`photo_uuid`), UUID avec ou sans tirets : la plateforme affiche la photo dans le récapitulatif de la commande. |
+| `pikcloud_uuid` | non | Identifiant de la photo côté PikCloud (`photo_uuid`), UUID avec ou sans tirets, ou empreinte de 64 hexadécimaux (logiciel 2.0) : la plateforme affiche la photo dans le récapitulatif de la commande. |
 | `carte_derniers_chiffres` | non | **Quatre derniers chiffres de la carte** tels qu'imprimés sur le ticket (`^[0-9]{4}$`), quand le ticket est rapproché de la vente. Jamais avec `especes`, `aucun` ou `web`. Visibles des seuls administrateurs. |
 | `carte_fin` | non | **Quatre derniers chiffres de la carte**, lus sur le ticket du terminal (4 chiffres). Seulement avec `cb` ou `sans_contact`, quand le ticket a été rapproché de la séance. Visibles des seuls administrateurs. |
 | `code_remise` | non | Code de remise servi pour cette vente (§ 4 ter), `^[A-Za-z0-9 -]{1,32}$` (casse, espaces et tirets indifférents). Seulement avec `accepte` ou `offert`, jamais sur un `TIRAGE_EXTRA`. |
@@ -293,7 +295,7 @@ Un **parcours** décrit une séance du kit nightlife, de la première page aprè
 | `parcours_id` | oui | Généré par la borne, stable : `<borne>-<AAAAMMJJ>-<code séance>`, ou `<borne>-<AAAAMMJJ>-T<HHMMSS>` sans code (séance abandonnée avant l'enregistrement). Clé anti-doublon avec la borne. |
 | `evenement`, `kit` | oui | Code de l'événement photo (`FJT5`) ; `nightlife`. |
 | `code_seance` | non | Dès qu'il est tiré. Les `transaction_id` des ventes de la séance commencent par `<borne>-<AAAAMMJJ>-<code>`. |
-| `photo_uuid` | non | Seulement si la photo a été enregistrée. UUID, **avec ou sans tirets** (32 caractères hexadécimaux acceptés). |
+| `photo_uuid` | non | Seulement si la photo a été enregistrée. UUID, **avec ou sans tirets** (32 caractères hexadécimaux acceptés), ou empreinte de **64 hexadécimaux** (logiciel 2.0). À envoyer aussi pour un événement booth : c'est ce qui relie la vente à sa photo chez Booth. |
 | `debut`, `fin` | oui | RFC 3339 **avec fuseau** (comme les ventes). La séance est rattachée au lieu où était la borne à `debut`. |
 | `duree_s` | oui | `fin − debut`, en secondes. |
 | `issue` | oui | `validee`, `retour`, `delai`, `appel` ou `autre`. |

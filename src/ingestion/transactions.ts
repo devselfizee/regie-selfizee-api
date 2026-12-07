@@ -6,6 +6,7 @@ import { ajouterAuxAgregats, recalculerAgregats, type LigneAgregee } from "./agr
 import { sha256Payload } from "./journal.js";
 import { chiffresCartesTest } from "./cartesTest.js";
 import { normaliserCode } from "../codes/codes.js";
+import { identifiantSeance } from "../synchro-pikcloud/json-seance.js";
 import {
   formaterErreurs,
   validerTransaction,
@@ -108,7 +109,7 @@ export const completer = (
   si("encaissement", e.encaissement, c.t.encaissement ? (c.t.encaissement.toUpperCase() as Encaissement) : undefined);
   si("motif", e.motif, c.t.motif ? (c.t.motif.toUpperCase() as MotifStatut) : undefined);
   si("carteFin", e.carteFin, c.t.carte_derniers_chiffres ?? c.t.carte_fin);
-  si("pikcloudUuid", e.pikcloudUuid, c.t.pikcloud_uuid);
+  si("pikcloudUuid", e.pikcloudUuid, identifiantSeance(c.t.pikcloud_uuid) ?? undefined);
   si("codeRemise", e.codeRemise, c.t.code_remise ? normaliserCode(c.t.code_remise) : undefined);
   si("codeUtilisationId", e.codeUtilisationId, c.t.code_utilisation_id);
   si("carteUtilisationId", e.carteUtilisationId, c.t.carte_utilisation_id);
@@ -313,7 +314,8 @@ export async function ingererLotTransactions(
         encaissement: c.t.encaissement ? (c.t.encaissement.toUpperCase() as Encaissement) : null,
         motif: c.t.motif ? (c.t.motif.toUpperCase() as MotifStatut) : null,
         gratuite: c.t.gratuite ? (c.t.gratuite.toUpperCase() as Gratuite) : null,
-        pikcloudUuid: c.t.pikcloud_uuid ?? null,
+        // UUID ramené à sa forme canonique, empreinte de 64 hexadécimaux (logiciel 2.0) gardée en minuscules : même clé que medias.photo_uuid
+        pikcloudUuid: identifiantSeance(c.t.pikcloud_uuid),
         carteFin: c.t.carte_derniers_chiffres ?? c.t.carte_fin ?? null,
         codeRemise: c.t.code_remise ? normaliserCode(c.t.code_remise) : null,
         codeUtilisationId: c.t.code_utilisation_id ?? null,
