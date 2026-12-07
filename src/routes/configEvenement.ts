@@ -8,6 +8,7 @@ import { avecGrilleDuLieu, avecInfosDuLieu, controler, heureSchema, infosLieuSch
 import { grilleEffective } from "../tarifs/grille.js";
 import { genererConfig, lireModele, type HoraireOuverture } from "../config-evenement/generation.js";
 import { genererZip } from "../config-evenement/zip.js";
+import { calerCadres } from "../config-evenement/calage.js";
 import { empreinteZip, preparerZip, validerZip } from "../config-evenement/zipBorne.js";
 import { supprimer as supprimerFichier } from "../lib/stockage.js";
 import { illustrationsAExporter } from "../config-evenement/illustrations.js";
@@ -77,7 +78,8 @@ async function configDe(charge: Charge, maintenant: Date, reglages?: Reglages) {
   const { evenement: e, horaires } = charge;
   if (!e) throw new HttpError(404, "PAS_ENCORE_ENREGISTRE", "Enregistrez d'abord la fiche événement");
   const r = reglages ?? reglagesEffectifs(e.reglages, charge);
-  const cadres = await cadresDe(e.id);
+  // Avec leur image : chaque zone photo est calée sur le trou vraiment percé dans le cadre (calage.ts)
+  const cadres = await calerCadres(r, await cadresDe(e.id, true));
   return genererConfig({ code: e.code, motDePasseTableau: e.motDePasseTableau, reglages: r, horaires, maintenant, cadres, nomEvenement: e.habituel ? null : e.nom });
 }
 
