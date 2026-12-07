@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import JSZip from "jszip";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { compositionAvecCadre, zoneDessinee, zonesDuCadre } from "../src/config-evenement/composition.js";
+import { calerSurLeRendu, compositionAvecCadre, zoneDessinee, zonesDuCadre } from "../src/config-evenement/composition.js";
 import { verifierCadre } from "../src/config-evenement/cadres.js";
 import { genererConfig, lireModele } from "../src/config-evenement/generation.js";
 import { controler, reglagesParDefaut } from "../src/config-evenement/reglages.js";
@@ -318,5 +318,52 @@ describe("bandelette couchée", () => {
     const controles = controler(r, true);
     expect(controles.filter((c) => c.niveau === "erreur")).toEqual([]);
     expect(controles.some((c) => /Aucun gabarit avec carte et QR/.test(c.message))).toBe(false);
+  });
+});
+
+// Traits blancs au bord des photos (tirages du 08/12/2026) : la photo doit couvrir tout le trou du cadre
+describe("zones photo et trous du cadre", () => {
+  const page = { x: 0, y: 0, width: 1240, height: 1844 };
+  const shoot = (o: object) => ({ type: "Rect", scaleX: 1, scaleY: 1, originX: "left", originY: "top", _isShootZone: true, _shootIndex: 1, ...o });
+  const trous = (o: object) => zonesDuCadre(JSON.stringify({ width: 1240, height: 1844, objects: [shoot(o)] }), page).holes.map((t) => [t.x, t.y, t.width, t.height]);
+  /** Canal alpha d'un cadre opaque percé de ces rectangles. */
+  const alpha = (perces: number[][]) => {
+    const a = new Uint8Array(1240 * 1844).fill(255);
+    for (const [x, y, w, h] of perces) for (let j = y; j < y + h; j++) a.fill(0, j * 1240 + x, j * 1240 + x + w);
+    return a;
+  };
+  const zones = (liste: number[][], rotation?: number) => ({
+    holes: liste.map(([x, y, width, height], i) => ({ shootId: i, x, y, width, height, ...(rotation ? { rotation } : {}) })),
+    shoots: [],
+  });
+  const cales = (liste: number[][], a: Uint8Array) => calerSurLeRendu(zones(liste), a, 1240, 1844, page).holes.map((t) => [t.x, t.y, t.width, t.height]);
+
+  it("compte le contour du shoot comme fabric : le trou est le remplissage, centré dans la boîte", () => {
+    expect(trous({ left: 40, top: 60, width: 538, height: 383, strokeWidth: 0 })).toEqual([[40, 60, 538, 383]]);
+    expect(trous({ left: 40, top: 60, width: 538, height: 383, strokeWidth: 8, strokeUniform: true })).toEqual([[44, 64, 538, 383]]);
+    expect(trous({ left: 309, top: 251.5, width: 538, height: 383, strokeWidth: 8, originX: "center", originY: "center" })).toEqual([[40, 60, 538, 383]]);
+    expect(trous({ left: 40, top: 451, width: 538, height: 383, strokeWidth: 8, strokeUniform: true, originY: "bottom" })).toEqual([[44, 64, 538, 383]]);
+    expect(trous({ left: 40, top: 60, width: 269, height: 191.5, scaleX: 2, scaleY: 2, strokeWidth: 4 })).toEqual([[44, 64, 538, 383]]);
+  });
+
+  it("cale chaque zone sur le trou percé dans l'image du cadre", () => {
+    expect(cales([[40, 60, 538, 383]], alpha([[40, 60, 538, 383]]))).toEqual([[40, 60, 538, 383]]);
+    expect(cales([[40, 60, 538, 383]], alpha([[44, 64, 538, 383]]))).toEqual([[44, 64, 538, 383]]);
+    expect(cales([[40, 60, 538, 383]], alpha([[37, 57, 544, 389]]))).toEqual([[37, 57, 544, 389]]);
+    // Deux shoots à 6 px l'un de l'autre : chacun son trou
+    expect(cales([[40, 60, 538, 383], [40, 457, 538, 383]], alpha([[44, 64, 538, 383], [44, 453, 538, 383]]))).toEqual([[44, 64, 538, 383], [44, 453, 538, 383]]);
+  });
+
+  it("garde la zone calculée quand l'image ne dit rien de sûr", () => {
+    // Cadre transparent partout, cadre sans trou, bandeau de 60 px posé sur le bas du shoot (les autres bords suivent)
+    expect(cales([[40, 60, 538, 383]], new Uint8Array(1240 * 1844))).toEqual([[40, 60, 538, 383]]);
+    expect(cales([[40, 60, 538, 383]], alpha([]))).toEqual([[40, 60, 538, 383]]);
+    expect(cales([[40, 60, 538, 383]], alpha([[44, 64, 538, 319]]))).toEqual([[44, 64, 538, 379]]);
+  });
+
+  it("donne à la prise de vue les dimensions du trou calé, côtés inversés si la photo est couchée", () => {
+    const r = calerSurLeRendu(zones([[30, 28, 460, 436]], 270), alpha([[33, 30, 460, 438]]), 1240, 1844, page);
+    expect(r.holes.map((t) => [t.x, t.y, t.width, t.height])).toEqual([[33, 30, 460, 438]]);
+    expect(r.shoots).toEqual([{ id: 0, width: 438, height: 460 }]);
   });
 });

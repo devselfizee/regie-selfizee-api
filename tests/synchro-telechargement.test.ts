@@ -93,6 +93,13 @@ const annoncer = (extra: Partial<CorpsWebhook> = {}, filename = "2026_11_04_21_4
     "127.0.0.1"
   );
 const media = () => prisma.media.findFirstOrThrow();
+
+// Clés imprimante (logiciel de la borne, annoncé le 04/12/2026) : les deux exemples de l'équipe borne
+const IMPRIMANTE = { printer_serial: "DS6C84013948", printer_model: "DNP DS620", printer_queue: "DP-DS620" };
+const PRINT_JOBS = [
+  { date: "2026-12-04 21:03:12", copies: 1, printer_serial: "DS6C84013948", printer_model: "DNP DS620", printer_queue: "DP-DS620" },
+  { date: "2026-12-04 21:03:40", copies: 1, printer_serial: "DS6C71122334", printer_model: "DNP DS620", printer_queue: "DP-DS620 (Copie 1)" },
+];
 const passe = () => telechargerEnAttente({ ignorerDelai: true });
 const existe = (relatif: string | null) => (relatif ? stat(cheminAbsolu(relatif)).then(() => true, () => false) : Promise.resolve(false));
 
@@ -113,6 +120,26 @@ describe("lecture du JSON de séance", () => {
     expect(c.brut).toEqual({ type: "photo", champs: [] });
     expect(() => lireJsonSeance("{")).toThrow("JSON invalide");
     expect(() => lireJsonSeance(JSON.stringify({ count_print: "deux" }))).toThrow("count_print");
+  });
+
+  it("imprimante : lit les clés printer_* et print_jobs, et n'en refuse jamais le JSON", () => {
+    const normal = lireJsonSeance(JSON.stringify({ count_print: 2, print_date: "2026-12-04 21:03:12", ...IMPRIMANTE }));
+    expect(normal).toMatchObject({ nbTirages: 2, printerSerial: "DS6C84013948", printerModel: "DNP DS620", printerQueue: "DP-DS620", printJobs: null });
+    expect(normal.brut).toMatchObject(IMPRIMANTE);
+
+    expect(lireJsonSeance(JSON.stringify({ ...IMPRIMANTE, print_jobs: PRINT_JOBS })).printJobs).toEqual(PRINT_JOBS);
+
+    // Numéro de série vide (certaines machines ne le donnent pas) : la file d'impression reste
+    expect(lireJsonSeance(JSON.stringify({ ...IMPRIMANTE, printer_serial: "" }))).toMatchObject({ printerSerial: null, printerQueue: "DP-DS620" });
+
+    // Photo non imprimée : aucune clé
+    expect(lireJsonSeance(JSON.stringify({ type: "photo" }))).toMatchObject({ printerSerial: null, printerModel: null, printerQueue: null, printJobs: null });
+
+    // Valeurs d'un autre type : ignorées, le JSON est lu quand même
+    const bizarre = lireJsonSeance(JSON.stringify({ printer_serial: 123, printer_model: null, printer_queue: ["x"], print_jobs: [7, "x", { copies: "deux", printer_queue: " DP-DS620 " }] }));
+    expect(bizarre).toMatchObject({ printerSerial: null, printerModel: null, printerQueue: null });
+    expect(bizarre.printJobs).toEqual([{ date: null, copies: null, printer_serial: null, printer_model: null, printer_queue: "DP-DS620" }]);
+    expect(lireJsonSeance(JSON.stringify({ print_jobs: "oui" })).printJobs).toBeNull();
   });
 });
 
@@ -140,6 +167,7 @@ describe("worker de téléchargement", () => {
     expect(m.telechargeLe).toBeInstanceOf(Date);
     expect((m.brut as { price: number; champ_inconnu: unknown }).price).toBe(5);
     expect((m.brut as { champ_inconnu: unknown }).champ_inconnu).toEqual({ x: 1 });
+    expect(m).toMatchObject({ printerSerial: null, printerModel: null, printerQueue: null, printJobs: null }); // borne d'avant le 04/12
 
     // Fichier nommé par l'uuid interne, jamais par le nom venu de PikCloud
     expect(m.mediaChemin).toBe(`${m.uuid.slice(0, 2)}/${m.uuid}.jpg`);
@@ -171,6 +199,32 @@ describe("worker de téléchargement", () => {
     expect(m.mediaChemin).toMatch(/\.mp4$/);
     expect(m.vignetteChemin).toBeNull();
     expect(m.tailleOctets).toBe(4096);
+  });
+
+  it("imprimante du tirage : enregistrée avec la photo, on retrouve les photos d'une imprimante, « +1 » compris", async () => {
+    ressources.set("/data.json", { corps: Buffer.from(JSON.stringify({ ...JSON_SEANCE, ...IMPRIMANTE, print_jobs: PRINT_JOBS })), type: "application/json" });
+    await annoncer();
+    ressources.set("/data2.json", { corps: Buffer.from(JSON.stringify({ ...JSON_SEANCE, ...IMPRIMANTE, printer_serial: "", printer_queue: "DP-DS620 (Copie 1)" })), type: "application/json" });
+    await annoncer({ data_url: `${base}/data2.json` }, "2026_11_04_21_50_02_00032");
+    await passe();
+
+    const [a, b] = await prisma.media.findMany({ orderBy: { filename: "asc" } });
+    expect(a).toMatchObject({ dataStatut: "TELECHARGE", printerSerial: "DS6C84013948", printerModel: "DNP DS620", printerQueue: "DP-DS620", printJobs: PRINT_JOBS });
+    expect(b).toMatchObject({ printerSerial: null, printerModel: "DNP DS620", printerQueue: "DP-DS620 (Copie 1)", printJobs: null });
+
+    // Photos de l'imprimante DS6C71122334 : seulement le « +1 » sorti sur la seconde imprimante
+    const deLImprimante = (serie: string) =>
+      prisma.media.findMany({ where: { OR: [{ printerSerial: serie }, { printJobs: { array_contains: [{ printer_serial: serie }] } }] }, select: { filename: true } });
+    expect(await deLImprimante("DS6C71122334")).toEqual([{ filename: a.filename }]);
+    expect(await deLImprimante("DS6C84013948")).toEqual([{ filename: a.filename }]);
+    // Imprimante sans numéro : la borne et sa file d'impression
+    expect(await prisma.media.count({ where: { borneIdentifiant: "S12", printerQueue: "DP-DS620 (Copie 1)" } })).toBe(1);
+
+    // JSON renvoyé sans print_jobs : la liste est effacée
+    ressources.set("/data.json", { corps: Buffer.from(JSON.stringify({ ...JSON_SEANCE, ...IMPRIMANTE })), type: "application/json" });
+    await annoncer({ source: "force" });
+    await passe();
+    expect((await prisma.media.findUniqueOrThrow({ where: { id: a.id } })).printJobs).toBeNull();
   });
 
   it("testMode dans le JSON : la séance est marquée test", async () => {

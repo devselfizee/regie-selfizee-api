@@ -1,0 +1,181 @@
+/* Thème Selfizee des pages Keycloak (realm regie) : fond sombre de la marque, carte blanche, bouton rose. */
+
+:root {
+  --sz-fond: #0f0918;
+  --sz-rose: #fe0154;
+  --sz-rose-fonce: #d60047;
+  --sz-texte: #1e1b2e;
+  --sz-gris: #6b6880;
+  --sz-bord: #e4e1ee;
+}
+
+html,
+body.login-pf {
+  background: radial-gradient(1200px 600px at 15% -10%, rgba(254, 1, 84, 0.28), transparent 60%),
+    radial-gradient(900px 500px at 110% 110%, rgba(255, 61, 168, 0.18), transparent 60%), var(--sz-fond) !important;
+  background-attachment: fixed !important;
+  min-height: 100%;
+  font-family: "Inter", "Segoe UI", Arial, Helvetica, sans-serif;
+  color: var(--sz-texte);
+}
+
+.login-pf body {
+  background: none;
+}
+
+.login-pf-page {
+  padding-top: 7vh;
+}
+
+/* Logo à la place du nom du realm */
+#kc-header {
+  margin-bottom: 28px;
+}
+#kc-header-wrapper {
+  font-size: 0 !important;
+  line-height: 0 !important;
+  height: 38px;
+  padding: 0 !important;
+  background: url("../img/selfizee-logo.png") center / contain no-repeat;
+}
+
+/* Carte */
+.login-pf-page .card-pf {
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 36px 36px 30px;
+  border: 0;
+  border-top: 0 !important;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+}
+@media (max-width: 767px) {
+  .login-pf-page .card-pf {
+    margin: 0 16px;
+    padding: 28px 22px 24px;
+  }
+}
+
+.login-pf-page .login-pf-header {
+  margin-bottom: 22px;
+}
+#kc-page-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--sz-texte);
+  text-align: left;
+  margin: 0;
+}
+
+/* Champs */
+.login-pf-page label,
+.pf-c-form__label-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sz-texte);
+}
+.login-pf-page .form-control,
+.pf-c-form-control {
+  height: 44px;
+  border: 1px solid var(--sz-bord) !important;
+  border-radius: 10px !important;
+  padding: 0 14px;
+  font-size: 15px;
+  box-shadow: none !important;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.login-pf-page .form-control:focus,
+.pf-c-form-control:focus {
+  border-color: var(--sz-rose) !important;
+  box-shadow: 0 0 0 3px rgba(254, 1, 84, 0.15) !important;
+  outline: none;
+}
+.pf-c-input-group .pf-c-button.pf-m-control {
+  border-radius: 0 10px 10px 0;
+}
+
+/* Bouton principal */
+.login-pf-page .btn-primary,
+.pf-c-button.pf-m-primary {
+  height: 46px;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: var(--sz-rose) !important;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: 0 8px 20px rgba(254, 1, 84, 0.3);
+  transition: background 0.15s, transform 0.1s;
+}
+.login-pf-page .btn-primary:hover,
+.pf-c-button.pf-m-primary:hover {
+  background: var(--sz-rose-fonce) !important;
+}
+.login-pf-page .btn-primary:active,
+.pf-c-button.pf-m-primary:active {
+  transform: translateY(1px);
+}
+.login-pf-page .btn-default {
+  border-radius: 999px;
+}
+
+/* Liens */
+.login-pf-page a,
+.login-pf-page a:hover {
+  color: var(--sz-rose);
+}
+#kc-form-options,
+#kc-info,
+#kc-info-wrapper {
+  font-size: 13px;
+  color: var(--sz-gris);
+}
+#kc-info {
+  padding-bottom: 0;
+  margin-top: 18px;
+}
+#kc-info-wrapper {
+  background: none;
+  border-top: 1px solid var(--sz-bord);
+  padding: 16px 0 0;
+}
+
+/* Messages (lien expiré, erreur, info) */
+.alert,
+.pf-c-alert {
+  border-radius: 12px;
+  border: 0;
+  font-size: 14px;
+}
+.alert-error,
+.pf-c-alert.pf-m-danger {
+  background: #fff0f4;
+  color: #a1002f;
+}
+.alert-warning,
+.pf-c-alert.pf-m-warning {
+  background: #fff8e6;
+  color: #7a5200;
+}
+.alert-success,
+.pf-c-alert.pf-m-success {
+  background: #eefbf3;
+  color: #14532d;
+}
+.alert-info,
+.pf-c-alert.pf-m-info {
+  background: #f1f0fb;
+  color: #2e2a5c;
+}
+.instruction {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--sz-texte);
+}
+
+/* Sélecteur de langue : inutile, les clients sont francophones */
+#kc-locale {
+  display: none;
+}

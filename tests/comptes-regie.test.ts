@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Request } from "express";
 import { realmDeLEmetteur } from "../src/middleware/auth.js";
-import { estAdminPlateforme, peutVoirTout, userCan } from "../src/middleware/permissions.js";
-import { droitsDuProfil, grantsRegie, libellesDe, lireDroitsDuProfil, profilsClientsAutorises, viderCacheProfils } from "../src/permissions/droitsProfils.js";
-import { lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
+import { droitsPermisAuxClients, estAdminPlateforme, fusionDroits, peutVoirTout, userCan } from "../src/middleware/permissions.js";
+import { droitsDuProfil, grantsRegie, libellesDe, lireDroitsDuProfil, profilApporteur, profilsClientsAutorises, viderCacheProfils } from "../src/permissions/droitsProfils.js";
+import { peutEtreApporteur } from "../src/routes/apporteurs.js";
+import { compteRegieAdmis, lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
 import { utilisateurSuperAdmin } from "../src/lib/superAdmin.js";
-import { sorteConnexion } from "../src/routes/connexion.js";
+import { CLES, DROITS_COMPTES_REGIE } from "../src/permissions/schema.js";
+import { perimetreVentes } from "../src/routes/ventes.js";
 
 // Comptes clients de la Régie, realm « regie » (option 2 du 20/11/2026)
 
@@ -122,11 +124,84 @@ describe("périmètre d'un compte régie", () => {
   });
 });
 
-describe("accueil : connexion d'après l'e-mail", () => {
-  it("client seulement avec un compte client actif, choix si l'adresse est aussi salariée", () => {
-    expect(sorteConnexion({ clientsActifs: true, client: true, salarie: false })).toBe("client");
-    expect(sorteConnexion({ clientsActifs: true, client: true, salarie: true })).toBe("choix");
-    expect(sorteConnexion({ clientsActifs: true, client: false, salarie: false })).toBe("salarie");
-    expect(sorteConnexion({ clientsActifs: false, client: true, salarie: false })).toBe("salarie");
+describe("apporteurs d'affaires dans le realm « regie » (03/12/2026)", () => {
+  const base = { isActive: true, entrepriseId: null, profilId: 40, entreprise: null };
+  it("un compte régie sans entreprise n'entre qu'avec le profil apporteur", () => {
+    expect(compteRegieAdmis(base, 40)).toBe(true);
+    expect(compteRegieAdmis({ ...base, profilId: 12 }, 40)).toBe(false);
+    expect(compteRegieAdmis({ ...base, profilId: null }, 40)).toBe(false);
+    expect(compteRegieAdmis(base, null)).toBe(false); // profil apporteur non configuré
+    expect(compteRegieAdmis({ ...base, isActive: false }, 40)).toBe(false);
+  });
+  it("un compte d'entreprise suit son entreprise, même avec le profil apporteur", () => {
+    expect(compteRegieAdmis({ ...base, entrepriseId: 3, entreprise: { actif: true } }, 40)).toBe(true);
+    expect(compteRegieAdmis({ ...base, entrepriseId: 3, entreprise: { actif: false } }, 40)).toBe(false);
+  });
+  describe("qui peut être apporteur", () => {
+    const avant = process.env.REGIE_PROFIL_APPORTEUR;
+    afterEach(() => {
+      if (avant === undefined) delete process.env.REGIE_PROFIL_APPORTEUR;
+      else process.env.REGIE_PROFIL_APPORTEUR = avant;
+    });
+    it("apporteur invité ou compte Konitys ; pas un compte régie sans entreprise d'un autre profil", () => {
+      process.env.REGIE_PROFIL_APPORTEUR = "40";
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 40 })).toBe(true);
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 12 })).toBe(false);
+      expect(peutEtreApporteur({ compte: "KONITYS", entrepriseId: null, profilId: null })).toBe(true); // anciens apporteurs
+    });
+    it("sans profil apporteur configuré : les comptes Konitys seulement, comme avant", () => {
+      delete process.env.REGIE_PROFIL_APPORTEUR;
+      expect(peutEtreApporteur({ compte: "KONITYS", entrepriseId: null, profilId: null })).toBe(true);
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: null, profilId: 40 })).toBe(false);
+    });
+    it("REGIE_PROFIL_APPORTEUR : un id, sinon rien", () => {
+      expect(profilApporteur("40")).toBe(40);
+      expect(profilApporteur(" 7 ")).toBe(7);
+      expect(profilApporteur("")).toBeNull();
+      expect(profilApporteur("abc")).toBeNull();
+      expect(profilApporteur(undefined)).toBeNull();
+    });
+  });
+});
+
+describe("droits permis aux comptes clients (retour de Seb du 05/12/2026)", () => {
+  it("la fiche du lieu, sa modification et le suivi restent aux salariés, même cochés dans un profil client", () => {
+    const d = droitsPermisAuxClients({ "app.access": true, "ventes.view": true, "lieux.edit": true, "suivi.view": true, "evenements.view": true, "medias.view": true, "commissions.view": true, "lieux.view_any": true });
+    expect(d).toEqual({ "app.access": true, "ventes.view": true, "evenements.view": true, "medias.view": true, "commissions.view": true });
+  });
+  it("chaque droit permis existe dans le schéma", () => {
+    for (const k of DROITS_COMPTES_REGIE) expect(CLES.has(k), k).toBe(true);
+  });
+});
+
+describe("client qui est aussi apporteur (03/12/2026)", () => {
+  it("les droits de ses profils s'additionnent ; un profil illisible n'ajoute rien", () => {
+    expect(fusionDroits([{ "app.access": true, "ventes.view": true, "pages.mes_apports.view": false }, { "pages.mes_apports.view": true, "apporteurs.view_own": true }])).toEqual({
+      "app.access": true, "ventes.view": true, "pages.mes_apports.view": true, "apporteurs.view_own": true,
+    });
+    expect(fusionDroits([{ "app.access": true }, null])).toEqual({ "app.access": true });
+    expect(fusionDroits([])).toEqual({});
+  });
+  it("un client d'entreprise peut être apporteur une fois le profil apporteur configuré", () => {
+    const avant = process.env.REGIE_PROFIL_APPORTEUR;
+    process.env.REGIE_PROFIL_APPORTEUR = "40";
+    try {
+      expect(peutEtreApporteur({ compte: "REGIE", entrepriseId: 3, profilId: 12 })).toBe(true);
+    } finally {
+      if (avant === undefined) delete process.env.REGIE_PROFIL_APPORTEUR;
+      else process.env.REGIE_PROFIL_APPORTEUR = avant;
+    }
+  });
+});
+
+describe("paiements : un client ne voit que les ventes de ses lieux (07/12/2026)", () => {
+  const req = (u: Record<string, unknown>) => ({ utilisateur: { id: 1, email: "", nom: "", prenom: "", role: "ADMIN", ...u } }) as never;
+  it("compte client : ses lieux, même aucun", () => {
+    expect(perimetreVentes(req({ compte: "REGIE", voitTousLieux: false, lieuIds: [3, 7] }))).toEqual({ lieuId: { in: [3, 7] } });
+    expect(perimetreVentes(req({ compte: "REGIE", voitTousLieux: false, lieuIds: [] }))).toEqual({ lieuId: { in: [] } });
+  });
+  it("commercial : ses lieux ; tous les lieux : pas de filtre", () => {
+    expect(perimetreVentes(req({ compte: "KONITYS", voitTousLieux: false, lieuIds: [] }))).toEqual({ lieu: { commercialId: 1 } });
+    expect(perimetreVentes(req({ compte: "KONITYS", voitTousLieux: true, lieuIds: [] }))).toEqual({});
   });
 });

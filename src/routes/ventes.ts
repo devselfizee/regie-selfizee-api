@@ -5,11 +5,12 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import { htDepuisTtc } from "../lib/montants.js";
 import { jourEtHeureLocaux } from "../lib/temps.js";
-import type { UtilisateurRequest } from "../middleware/utilisateur.js";
+import { perimetreLieux, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { ajouterAuxAgregats } from "../ingestion/agregats.js";
 import { sha256Payload } from "../ingestion/journal.js";
 import { urlPhoto } from "../lib/photos.js";
-import { apercusParBorneEtHeure, apercusSeances } from "../lib/apercusMedias.js";
+import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
+import { lienPageSouvenir } from "../config-evenement/generation.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente } from "../codes/codes.js";
 
@@ -56,11 +57,24 @@ const filtresListe = z.object({
   tout: z.string().optional(),
 });
 
+/**
+ * Ventes que l'utilisateur peut voir : celles de ses lieux (client : les lieux de son compte ; commercial : ceux dont il
+ * est le commercial), toutes s'il voit tous les lieux. Faille du 07/12/2026 : la route ne filtrait pas, un compte client
+ * avec paiements.view voyait les ventes de tous les lieux.
+ */
+export function perimetreVentes(req: UtilisateurRequest): Prisma.TransactionWhereInput {
+  const p = perimetreLieux(req.utilisateur);
+  if (!p) return {};
+  if (p.lieuIds) return { lieuId: { in: p.lieuIds } };
+  return { lieu: { commercialId: p.commercialId } };
+}
+
 /** Conditions de la liste ; sansType : sans le filtre « Afficher » (synthèse par jour, qui compte chaque catégorie) */
-function whereListe(f: z.infer<typeof filtresListe>, sansType = false): Prisma.TransactionWhereInput {
+function whereListe(req: UtilisateurRequest, f: z.infer<typeof filtresListe>, sansType = false): Prisma.TransactionWhereInput {
   const type = f.tout ? "tout" : f.type;
   return {
     AND: [
+      perimetreVentes(req),
       sansType
         ? {}
         : f.q
@@ -95,10 +109,10 @@ function whereListe(f: z.infer<typeof filtresListe>, sansType = false): Prisma.T
 // (ventes encaissées, remboursements, paiements non aboutis, séances sans action), quel que soit « Afficher »
 ventesRouter.get(
   "/par-jour",
-  asynchrone(async (req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const f = filtresListe.parse(req.query);
     if (!f.du || !f.au) throw new HttpError(400, "PERIODE_REQUISE", "du et au sont requis");
-    const where = whereListe(f, true);
+    const where = whereListe(req, f, true);
     const [ventes, remboursements, nonAbouties, sansAction] = await Promise.all([
       prisma.transaction.groupBy({ by: ["jourLocal"], where: { AND: [where, VENDUE] }, _count: true, _sum: { montantTtcCents: true, montantHtCents: true } }),
       prisma.transaction.groupBy({ by: ["jourLocal"], where: { AND: [where, { statut: "REMBOURSEE" }] }, _sum: { montantTtcCents: true, montantHtCents: true } }),
@@ -126,9 +140,9 @@ ventesRouter.get(
 // cartes : reelles (par défaut, sans les cartes de test), test (seulement elles) ou toutes.
 ventesRouter.get(
   "/",
-  asynchrone(async (req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const f = filtresListe.parse(req.query);
-    const where = whereListe(f);
+    const where = whereListe(req, f);
     const parPage = 50;
     const [total, ventes, encaisse, rembourse, cartesTest] = await Promise.all([
       prisma.transaction.count({ where }),
@@ -153,9 +167,13 @@ ventesRouter.get(
     // Aperçu de la photo d'après la table medias (photo_uuid), pour qui voit les médias : ce sont des photos de personnes
     const peutVoirMedias = await userCan(req, "medias.view");
     const apercus = peutVoirMedias ? await apercusSeances(ventes.map((v) => v.pikcloudUuid)) : new Map<string, never>();
-    // Sans photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : rapprochement par borne et heure de prise de vue
+    // Sans photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : séance retrouvée par le parcours, sinon par borne et heure
     const sansPhoto = ventes.filter((v) => v.statut !== "REMBOURSEE" && !(v.pikcloudUuid && apercus.get(v.pikcloudUuid)));
-    const approches = peutVoirMedias ? await apercusParBorneEtHeure(sansPhoto.map((v) => ({ id: v.id, borneId: v.borneId, horodatage: v.horodatage }))) : new Map<bigint, never>();
+    const approches = peutVoirMedias ? await apercusParBorneEtHeure(sansPhoto) : new Map<bigint, never>();
+    // Toujours sans photo : pourquoi (affiché au survol de la case vide)
+    const raisons = peutVoirMedias
+      ? await raisonsSansPhoto(sansPhoto.filter((v) => !approches.get(v.id)?.vignette).map((v) => ({ ...v, borneIdentifiant: v.borne.identifiant })))
+      : new Map<bigint, string>();
     res.json({
       total,
       page: f.page,
@@ -176,6 +194,7 @@ ventesRouter.get(
         rembourseCents: derivees.reduce((s, r) => s + r.montantTtcCents, 0),
         rembourseHtCents: derivees.reduce((s, r) => s + r.montantHtCents, 0),
         photoUrl: (v.pikcloudUuid && apercus.get(v.pikcloudUuid)?.vignette) || approches.get(v.id)?.vignette || urlPhoto(v.pikcloudUuid),
+        raisonSansPhoto: raisons.get(v.id) ?? null,
         carteTest: v.test && v.carteFin ? (nomCarte.get(v.carteFin) ?? "Carte de test") : null,
         codesRemise: codes.get(v.id) ?? [],
       })),
@@ -187,9 +206,9 @@ ventesRouter.get(
 // (« +1 pour un pote »), les remboursements, la photo et le parcours de l'invité
 ventesRouter.get(
   "/:id",
-  asynchrone(async (req, res) => {
-    const v = await prisma.transaction.findUnique({
-      where: { id: BigInt(req.params.id) },
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const v = await prisma.transaction.findFirst({
+      where: { AND: [{ id: BigInt(req.params.id) }, perimetreVentes(req)] },
       include: {
         borne: { select: { id: true, identifiant: true, gamme: { select: { libelle: true } } } },
         lieu: { select: { id: true, enseigne: true, ville: true, parc: true } },
@@ -233,7 +252,12 @@ ventesRouter.get(
     const parUuid = photoUuid && peutVoirMedias ? ((await apercusSeances([photoUuid])).get(photoUuid) ?? null) : null;
     // Sans photo_uuid : le média de la même borne pris juste avant le paiement
     const media =
-      parUuid ?? (peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([{ id: v.id, borneId: v.borneId, horodatage: v.horodatage }])).get(v.id) ?? null) : null);
+      parUuid ?? (peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([v])).get(v.id) ?? null) : null);
+    // Page souvenir de la séance (QR imprimé), comme sur la fiche d'un média (retour de Seb du 07/12)
+    const fiche = media ? await prisma.media.findUnique({ where: { uuid: media.uuid }, select: { codeEvent: true, photoUuid: true } }) : null;
+    const pageSouvenir = fiche?.photoUuid ? lienPageSouvenir(fiche.codeEvent, fiche.photoUuid) : null;
+    const raisonSansPhoto =
+      peutVoirMedias && !media?.vignette ? ((await raisonsSansPhoto([{ ...v, borneIdentifiant: v.borne.identifiant }])).get(v.id) ?? null) : null;
     res.json({
       ...v,
       id: v.id.toString(),
@@ -253,6 +277,8 @@ ventesRouter.get(
       photoUuid,
       photoUrl: media?.vignette ?? urlPhoto(photoUuid),
       media,
+      pageSouvenir,
+      raisonSansPhoto,
       carteTest: v.test ? (carteTest?.nom ?? "Carte de test") : null,
       codesUtilises: codesRemise,
     });
@@ -265,8 +291,8 @@ ventesRouter.post(
   requirePerm("paiements.rembourser"),
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const corps = z.object({ montantCents: z.number().int().positive().optional(), motif: z.string().trim().min(1).max(200) }).parse(req.body);
-    const origine = await prisma.transaction.findUnique({
-      where: { id: BigInt(req.params.id) },
+    const origine = await prisma.transaction.findFirst({
+      where: { AND: [{ id: BigInt(req.params.id) }, perimetreVentes(req)] },
       include: { borne: true, derivees: { where: { statut: "REMBOURSEE" }, select: { montantTtcCents: true } } },
     });
     if (!origine) throw new HttpError(404, "INTROUVABLE");

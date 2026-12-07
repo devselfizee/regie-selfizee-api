@@ -8,9 +8,10 @@ import { erreursGrille, GRILLE_DEFAUT, grilleSchema, type Grille } from "../tari
 export const GABARITS = ["bandelette", "pola", "planche", "carte", "paysage", "bandelette-couchee"] as const;
 export type Gabarit = (typeof GABARITS)[number];
 
-// Thème de l'interface de la borne (userSettings.uiKit) : « halloween » et les thèmes personnalisés
-// viendront quand la borne saura les afficher
-export const THEMES = ["nightlife"] as const;
+// Thème de l'interface de la borne (userSettings.uiKit) : « nightlife », ou « cabine » (demande de l'équipe borne du
+// 03/12/2026, réglages fixes pour l'instant : generation.ts). « halloween » et les thèmes personnalisés viendront quand
+// la borne saura les afficher
+export const THEMES = ["nightlife", "cabine"] as const;
 
 /** Compositions sur l'écran de choix de la borne, au plus (pages.chooseFormat.maximumStaticDisplayCount). */
 export const MAX_COMPOSITIONS = 9;
@@ -195,8 +196,11 @@ export function controler(r: Reglages, aDesHoraires: boolean): Controle[] {
     avertir("Aucun gabarit avec carte et QR : pas de carte, pas de collecte d'e-mails sur la page souvenir.");
   if (choisis.some((c) => c.gabarit === "carte")) avertir("La photo + deux cartes demande un ruban 15x20 dans l'imprimante (DS620).");
 
-  if (r.lieu.illustrations === "serie" && !r.lieu.illustrationsSerieId) erreur("Photos d'exemple des cadres : choisissez une série de la bibliothèque.");
-  if (r.lieu.illustrationsAccueil === "serie" && !r.lieu.illustrationsAccueilSerieId) erreur("Photos d'exemple de l'accueil : choisissez une série de la bibliothèque.");
+  // En mode cabine, la borne prend toujours la série chic : les photos choisies ne servent pas
+  if (r.theme !== "cabine") {
+    if (r.lieu.illustrations === "serie" && !r.lieu.illustrationsSerieId) erreur("Photos d'exemple des cadres : choisissez une série de la bibliothèque.");
+    if (r.lieu.illustrationsAccueil === "serie" && !r.lieu.illustrationsAccueilSerieId) erreur("Photos d'exemple de l'accueil : choisissez une série de la bibliothèque.");
+  }
 
   for (const m of erreursGrille(r.tarifs)) erreur(m);
 

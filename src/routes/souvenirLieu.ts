@@ -7,11 +7,13 @@ import { asynchrone, HttpError } from "../lib/http.js";
 import { verifierAccesLieu, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { FUSEAU_METIER } from "../lib/temps.js";
 import { LOTS } from "../config-evenement/reglages.js";
-import { requirePerm } from "../middleware/permissions.js";
+import { requirePerm, userCan } from "../middleware/permissions.js";
 
 // Page souvenir d'un lieu, dans la fiche lieu (CDC page souvenir § 9.1) : l'entonnoir de la soirée et les contacts
-// opt-in lieu. Seulement les contacts qui ont coché « Les bons plans de <lieu> » : ni les autres inscrits, ni
-// l'opt-in Selfizee (liste de Selfizee, gardée à part). Admin, commercial sur ses lieux, partenaire sur son lieu.
+// opt-in. Admin, commercial sur ses lieux, partenaire sur son lieu. Chaque contact dit ses deux opt-ins (retour du
+// 04/12) : « Les bons plans du lieu « <lieu> » » et « Les nouveautés Selfizee ». Les invités qui n'ont coché que Selfizee
+// n'ont rien accepté du lieu : ils ne sont montrés qu'avec le droit souvenir.contacts_selfizee_view (Selfizee, jamais
+// le lieu). Sans ce droit : les opt-in lieu seulement, comme avant. Jamais les inscrits sans opt-in.
 
 /** Routes sous /api/lieux/:id/souvenir */
 export const souvenirLieuRouter = Router();
@@ -79,33 +81,51 @@ souvenirLieuRouter.get(
   })
 );
 
-/** Contacts opt-in lieu encore valables (jamais une inscription anonymisée), les plus récents d'abord. */
-async function contacts(lieuId: number, quand: Prisma.DateTimeFilter | undefined, evenement: number | undefined, take?: number) {
-  const where: Prisma.SouvenirInscriptionWhereInput = { lieuId, optinLieu: true, email: { not: null }, ...(evenement ? { configEvenementId: evenement } : {}), ...(quand ? { createdAt: quand } : {}) };
+/**
+ * Contacts opt-in encore valables (jamais une inscription anonymisée), les plus récents d'abord. `avecSelfizee` :
+ * ajoute les opt-in Selfizee seuls et dit, pour chacun, s'il a accepté Selfizee ; sinon ni l'un ni l'autre.
+ */
+async function contacts(lieuId: number, quand: Prisma.DateTimeFilter | undefined, evenement: number | undefined, avecSelfizee: boolean, take?: number) {
+  const where: Prisma.SouvenirInscriptionWhereInput = {
+    lieuId,
+    ...(avecSelfizee ? { OR: [{ optinLieu: true }, { optinSelfizee: true }] } : { optinLieu: true }),
+    email: { not: null },
+    ...(evenement ? { configEvenementId: evenement } : {}),
+    ...(quand ? { createdAt: quand } : {}),
+  };
   const [total, lignes] = await Promise.all([
     prisma.souvenirInscription.count({ where }),
     prisma.souvenirInscription.findMany({
       where,
-      select: { id: true, email: true, prenom: true, createdAt: true, codeEvent: true, photoUuid: true, textes: true, evenement: { select: { nom: true, habituel: true } } },
+      select: {
+        id: true, email: true, prenom: true, telephone: true, optinLieu: true, optinSelfizee: true, createdAt: true, codeEvent: true, photoUuid: true, textes: true,
+        evenement: { select: { nom: true, habituel: true } },
+      },
       orderBy: { createdAt: "desc" },
       ...(take ? { take } : {}),
     }),
   ]);
   return {
     total,
+    avecSelfizee,
     contacts: lignes.map((l) => ({
       id: l.id,
       email: l.email!,
       prenom: l.prenom,
+      telephone: l.telephone,
+      optinLieu: l.optinLieu,
+      ...(avecSelfizee ? { optinSelfizee: l.optinSelfizee } : {}),
       date: l.createdAt,
       codeEvent: l.codeEvent,
       evenement: l.evenement ? (l.evenement.habituel ? "Par défaut" : l.evenement.nom) : null,
       photoUuid: l.photoUuid,
-      // Texte de la case accepté (2e case du formulaire), tel qu'il était affiché
-      texteAccepte: Array.isArray(l.textes) ? String((l.textes as unknown[])[1] ?? "") : "",
+      // Texte de la case du lieu (2e case du formulaire), tel qu'il était affiché ; vide si elle n'a pas été cochée
+      texteAccepte: l.optinLieu && Array.isArray(l.textes) ? String((l.textes as unknown[])[1] ?? "") : "",
     })),
   };
 }
+
+const voitOptinsSelfizee = (req: UtilisateurRequest) => userCan(req, "souvenir.contacts_selfizee_view");
 
 // GET /api/lieux/:id/souvenir/contacts?du=&au=&evenement= — les 200 contacts opt-in lieu les plus récents (et le total)
 souvenirLieuRouter.get(
@@ -113,7 +133,7 @@ souvenirLieuRouter.get(
   voitContacts,
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const { lieuId, quand, evenement } = await cible(req);
-    res.json(await contacts(lieuId, quand, evenement, 200));
+    res.json(await contacts(lieuId, quand, evenement, await voitOptinsSelfizee(req), 200));
   })
 );
 
@@ -129,14 +149,26 @@ souvenirLieuRouter.get(
   voitContacts,
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const { lieuId, quand, evenement } = await cible(req);
-    const { contacts: lignes } = await contacts(lieuId, quand, evenement);
+    const avecSelfizee = await voitOptinsSelfizee(req);
+    const { contacts: lignes } = await contacts(lieuId, quand, evenement, avecSelfizee);
     // Export de données personnelles : tracé (qui, quand, combien)
     await prisma.auditLog.create({ data: { userId: req.utilisateur?.id ?? null, entite: "lieu", entiteId: String(lieuId), action: "EXPORT_CONTACTS_SOUVENIR", apres: { nb: lignes.length, du: String(req.query.du ?? ""), au: String(req.query.au ?? "") } } });
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="contacts-optin-lieu-${lieuId}.csv"`);
     res.setHeader("Cache-Control", "no-store");
     res.write("\uFEFF");
-    res.write(["E-mail", "Prénom", "Date", "Événement", "Code événement", "photo_uuid", "Opt-in accepté"].join(";") + "\r\n");
-    res.end(lignes.map((l) => [l.email, l.prenom, paris.format(l.date), l.evenement, l.codeEvent, l.photoUuid, l.texteAccepte].map(cellule).join(";")).join("\r\n") + (lignes.length ? "\r\n" : ""));
+    const ouiNon = (v: boolean | undefined) => (v ? "Oui" : "Non");
+    const entete = ["E-mail", "Portable", "Prénom", "Date", "Événement", "Code événement", "photo_uuid", "Opt-in lieu", ...(avecSelfizee ? ["Opt-in Selfizee"] : []), "Case lieu acceptée"];
+    res.write(entete.join(";") + "\r\n");
+    res.end(
+      lignes
+        .map((l) =>
+          [
+            l.email, l.telephone, l.prenom, paris.format(l.date), l.evenement, l.codeEvent, l.photoUuid, ouiNon(l.optinLieu),
+            ...(avecSelfizee ? [ouiNon(l.optinSelfizee)] : []), l.texteAccepte,
+          ].map(cellule).join(";")
+        )
+        .join("\r\n") + (lignes.length ? "\r\n" : "")
+    );
   })
 );

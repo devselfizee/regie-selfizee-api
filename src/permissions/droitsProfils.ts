@@ -101,6 +101,15 @@ export function profilsClientsAutorises(valeur = process.env.REGIE_PROFILS_CLIEN
   return [...new Set((valeur ?? "").split(/[,;\s]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
 }
 
+/**
+ * Profil des apporteurs d'affaires invités dans le realm « regie » (03/12/2026) : REGIE_PROFIL_APPORTEUR (un id), sinon
+ * null. Un compte régie sans entreprise n'entre qu'avec ce profil.
+ */
+export function profilApporteur(valeur = process.env.REGIE_PROFIL_APPORTEUR): number | null {
+  const n = Number((valeur ?? "").trim());
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 export function viderCacheProfils() {
   cache.clear();
 }

@@ -11,7 +11,7 @@ import { lireJeton, lireJetonOubli, signatureValide } from "../souvenir/jeton.js
 import { bandeDans, dimensionsRedressees, montreLaBande } from "../souvenir/partie.js";
 import { COTE_WEB, evenementAffiche, jetonDuCodeSeance, lireSeanceSouvenir } from "../souvenir/seance.js";
 import { baseFichiers } from "../souvenir/base.js";
-import { compteReseau, declencherEnvois, envoyerLienParMail, type CibleSuivie } from "../souvenir/envois.js";
+import { compteReseau, declencherEnvois, envoyerLienParMail, FACEBOOK_SELFIZEE, type CibleSuivie } from "../souvenir/envois.js";
 import {
   demanderLien, EVENEMENTS_JOURNAL, gratter, infoOubli, inscription, inscrire, journaliser, journaliserDepuisPage, mesSeances, oublier, RefusSouvenir,
   renvoyer, reveler,
@@ -234,7 +234,8 @@ souvenirRouter.post(
 
 // ─── Liens suivis des mails (CDC § 4.8) : public, sur URL signée ; la destination vient des réglages du lieu ───
 
-const CIBLES: Record<string, CibleSuivie> = { avis: "avis", instagram: "instagram", tiktok: "tiktok" };
+// TikTok n'est plus dans le mail depuis le 04/12, mais ses liens déjà envoyés doivent encore mener quelque part
+const CIBLES: Record<string, CibleSuivie> = { avis: "avis", instagram: "instagram", tiktok: "tiktok", facebook: "facebook" };
 
 // GET /souvenir/v1/r/:cible/:id?exp=&sig= — compte le clic, puis redirige vers l'avis Google ou le compte du réseau
 souvenirRouter.get(
@@ -247,7 +248,8 @@ souvenirRouter.get(
     const ev = i ? await evenementAffiche(i.codeEvent) : null;
     if (!i || !ev) throw new HttpError(404, "INTROUVABLE");
     const l = ev.r.lieu;
-    const vers = cible === "avis" ? l.avisGoogleUrl : compteReseau(cible, cible === "instagram" ? l.instagram : l.tiktok);
+    const vers =
+      cible === "avis" ? l.avisGoogleUrl : cible === "facebook" ? FACEBOOK_SELFIZEE : compteReseau(cible, cible === "instagram" ? l.instagram : l.tiktok);
     if (!vers) throw new HttpError(404, "INTROUVABLE");
     const j = { code: i.codeEvent, photoUuid: i.photoUuid };
     await journaliser(cible === "avis" ? "review_click" : "social_click", j, i.lieuId, cible === "avis" ? undefined : { reseau: cible }).catch(() => undefined);

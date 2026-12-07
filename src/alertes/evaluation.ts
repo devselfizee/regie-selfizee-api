@@ -51,8 +51,8 @@ export async function lever(a: NouvelleAlerte, maintenant: Date): Promise<Alerte
   }
 }
 
-/** Résolution automatique quand l'anomalie a disparu. */
-async function resoudre(type: TypeAlerte, cible: { lieuId?: number; borneId?: number }, commentaire: string, maintenant: Date) {
+/** Résolution automatique quand l'anomalie a disparu (aussi par le collecteur MQTT). */
+export async function resoudre(type: TypeAlerte, cible: { lieuId?: number; borneId?: number }, commentaire: string, maintenant: Date) {
   const { count } = await prisma.alerte.updateMany({
     where: { type, ...cible, statut: { in: [...OUVERTES] } },
     data: { statut: "RESOLUE", resolueLe: maintenant, commentaire },

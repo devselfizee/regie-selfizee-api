@@ -28,7 +28,9 @@ Même serveur Keycloak que les salariés (`KEYCLOAK_URL`), nouveau realm.
 | Vérification de l'e-mail (*Verify email*) | activée |
 | *Remember me* | au choix (conseillé : activé) |
 | SMTP (*Email*) | l'expéditeur Selfizee habituel (l'invitation et le mot de passe oublié partent d'ici) |
-| Thème de connexion | logo et couleurs Selfizee / Régie (« domaine et logo de la régie ») |
+| Nom affiché (*Display name*) | `Selfizee` (jamais « Régie » : ce sont des clients) |
+| Thèmes (*Themes*) | *Login theme* et *Email theme* : `selfizee` (voir 1.4) |
+| Expéditeur (*Email → From display name*) | `Selfizee` |
 | Politique de mot de passe | au moins celle du realm `konitys` |
 | Durées de session | comme `konitys` |
 
@@ -40,7 +42,7 @@ Le front s'y connecte quand l'e-mail tapé à l'accueil a un compte client actif
 | Client ID | `regie-selfizee` |
 | Client authentication | **off** (client public) |
 | Standard flow | on ; Direct access grants : off |
-| Valid redirect URIs | `https://regie-selfizee.orkessidev.com/*` (DEV), l'URL PROD du front `/*` |
+| Valid redirect URIs | l'adresse des clients `/*` : `https://regie-client.orkessidev.com/*` (DEV), `https://regie-client.<domaine prod>/*` ; et, tant que d'anciennes invitations circulent, l'adresse commune `/*` (`https://regie-selfizee.orkessidev.com/*`) |
 | Web origins | les mêmes domaines (sans `/*`) |
 | PKCE | `S256` (*Advanced → Proof Key for Code Exchange*) |
 | Client scopes par défaut | `email`, `profile` (l'API a besoin de l'e-mail dans le jeton) |
@@ -57,6 +59,23 @@ L'API de la Régie l'utilise pour créer les comptes, envoyer les invitations, a
 | Rôles du compte de service | client `realm-management` → `manage-users`, `view-users` (rien d'autre) |
 
 Récupérer son secret (*Credentials*) et le poser dans Coolify (`KEYCLOAK_REGIE_ADMIN_CLIENT_SECRET`), jamais ailleurs.
+
+### 1.4 Thème « selfizee » (pages de connexion et e-mails) — 07/12/2026
+Retour de Seb du 05/12 : les e-mails et les pages de mot de passe doivent être à la charte Selfizee, en HTML, sans
+« Régie » ni « votre administrateur ». Le thème est dans ce dépôt : `keycloak/themes/selfizee/`.
+
+| Partie | Contenu |
+|---|---|
+| `login/` | connexion, choix du mot de passe, vérification d'adresse, lien expiré : logo Selfizee, fond sombre, carte blanche, bouton rose ; textes français revus (`messages_fr.properties`) |
+| `email/` | invitation (`executeActions`), mot de passe oublié, vérification d'adresse : HTML à la charte + versions texte ; objets revus |
+
+Installation (admin Keycloak) :
+1. Copier le dossier `selfizee` dans `/opt/keycloak/themes/` du conteneur Keycloak (volume persistant), ou l'empaqueter
+   en JAR dans `/opt/keycloak/providers/`.
+2. Redémarrer Keycloak (Restart dans Coolify).
+3. Realm `regie` → *Realm settings → Themes* : *Login theme* = `selfizee`, *Email theme* = `selfizee` ; *General* :
+   *Display name* = `Selfizee` ; *Email* : *From display name* = `Selfizee`. Puis Restart (sinon l'ancien réglage reste servi).
+4. En prod : changer `logoUrl` et `espaceClientUrl` dans `email/theme.properties` (adresse publique de l'espace client).
 
 ---
 
@@ -94,21 +113,38 @@ la Régie le garde en cache et le renouvelle 30 s avant l'expiration.
 salariés gardent le comportement actuel.
 
 ### 2.3 Profils à créer dans l'Admin Panel
-Après déploiement : *Profils & Droits → `regie` → Rafraîchir* (nouvelles clés, schéma version 5), puis créer par
-exemple :
+Après déploiement : *Profils & Droits → `regie` → Rafraîchir*.
 
-| Profil | Droits `regie` conseillés |
+**Un profil par case (07/12/2026, retour de Seb du 05/12).** À l'invitation, on coche les accès du compte ; chaque case est
+un petit profil de l'Admin Panel, et le compte cumule les droits des profils cochés. Créer :
+
+| Profil (= une case) | Droits `regie` |
 |---|---|
-| Client régie – chiffres | `app.access`, `lieux.view_own`, `ventes.view` et les pages de chiffres voulues |
-| Client régie – complet | le précédent + ce qu'un gérant peut voir (photos, paiements…) |
-| Client régie – événements | le précédent + la gestion des événements de ses lieux |
-| Client régie – admin | le profil choisi + `pages.mon_entreprise.view`, `comptes_entreprise.manage` |
+| Client – stats CA | `app.access`, `lieux.view_own`, `pages.tableau_de_bord.view`, `ventes.view`, `pages.paiements.view`, `paiements.view` (+ `ventes.export`, `pages.analyse.view`, `pages.comportements.view` si voulu) |
+| Client – configuration | `app.access`, `lieux.view_own`, `evenements.view` (+ `evenements.edit` pour modifier) |
+| Client – commissions | `app.access`, `lieux.view_own`, `pages.commissions.view`, `commissions.view` |
+| Client – photos | `app.access`, `lieux.view_own`, `medias.view` (+ `souvenir.contacts_view` pour les contacts des invités) |
+| Client – admin de son entreprise | `app.access`, `pages.mon_entreprise.view`, `comptes_entreprise.manage` |
 
-Ne jamais donner à un profil client : `lieux.view_any` (sans effet de toute façon pour un compte client),
-`entreprises.manage`, `utilisateurs.manage`, ni les droits d'administration.
+Ce que voit le client : avec « stats CA », le tableau de bord (limité à ses lieux) et les ventes ; sans, il arrive sur
+son lieu, dans le premier onglet permis (configuration, commissions ou photos).
 
-Noter les **ids** de ces profils : ils vont dans `REGIE_PROFILS_CLIENTS` (seuls ces profils peuvent être attribués à un
-compte client, par Selfizee comme par un client admin).
+**Liste fermée.** Un compte du realm `regie` ne reçoit que les droits de `DROITS_COMPTES_REGIE`
+(`src/permissions/schema.ts`) : ceux du tableau ci-dessus et ceux des apporteurs. Les autres (fiche du lieu,
+modification, suivi, alertes, bornes, administration…) sont ignorés même s'ils sont cochés par erreur dans un profil
+client. L'onglet Informations d'un lieu n'est jamais montré à un client.
+
+Noter les **ids** de ces profils : ils vont dans `REGIE_PROFILS_CLIENTS` (seuls ces profils peuvent être cochés pour un
+compte client, par Selfizee comme par un client admin). Les comptes existants gardent leur profil, devenu leur première
+case cochée (migration `20261207100000_profils_comptes_clients`).
+
+**Apporteurs d'affaires (03/12/2026).** Ils sont aussi dans le realm `regie`, sans entreprise. Créer un profil
+« Régie – apporteur d'affaires » avec seulement `app.access`, `pages.mes_apports.view` et `apporteurs.view_own`, et mettre
+son id dans `REGIE_PROFIL_APPORTEUR` (pas dans `REGIE_PROFILS_CLIENTS`). La page Apporteurs propose alors « Inviter un
+apporteur » ; un compte régie sans entreprise n'entre qu'avec ce profil. Sans cette variable, rien ne change : les
+apporteurs restent des comptes Konitys.
+Un **client** d'une entreprise peut aussi être apporteur : on le choisit directement dans « Rattacher un apporteur à un
+lieu ». Tant qu'il a au moins un lieu d'apport, les droits du profil apporteur s'ajoutent à ceux de son profil client.
 
 ---
 
@@ -124,19 +160,36 @@ compte client, par Selfizee comme par un client admin).
 | `KONITYS_DROITS_CLIENT_ID` | `regie-droits` |
 | `KONITYS_DROITS_CLIENT_SECRET` | secret du client `regie-droits` |
 | `REGIE_PROFILS_CLIENTS` | ids des profils clients, séparés par des virgules |
-| `APP_URL` | déjà posée : URL du front (retour après l'invitation) |
+| `REGIE_PROFIL_APPORTEUR` | id du profil « Régie – apporteur d'affaires » (apporteurs invités dans le realm `regie`) |
+| `APP_URL` | déjà posée : URL du front des salariés |
+| `APP_URL_CLIENTS` | adresse des clients, ex. `https://regie-client.orkessidev.com` : le lien de l'invitation y ramène (vide : pas de retour vers la Régie après l'invitation) |
+| `CORS_ORIGIN` | ajouter l'adresse des clients aux origines déjà listées (séparées par des virgules) |
 
 ### Front (build)
 | Variable | Valeur |
 |---|---|
 | `NEXT_PUBLIC_KEYCLOAK_REGIE_REALM` | `regie` (vide : l'accueil envoie tout le monde vers la connexion salarié) |
+| `NEXT_PUBLIC_DOMAINE_CLIENTS` | domaine des clients, ex. `regie-client.orkessidev.com` : sur ce domaine, connexion client directe ; sur l'autre, connexion salarié directe. Vide : **les clients ne peuvent pas se connecter** (plus de page d'accueil qui demande l'e-mail depuis le 07/12/2026) |
+
+### Deux adresses (02/12/2026)
+Le même front répond sur deux domaines : `regie-selfizee.…` pour les salariés (realm `konitys`) et `regie-client.…`
+pour les clients (realm `regie`), sans écran « e-mail ». Pour l'ajouter sur un environnement :
+1. DNS (Cloudflare) : `regie-client` → même cible que le front des salariés.
+2. Coolify, front Régie : ajouter `https://regie-client.<domaine>` au champ *Domains* (séparé par une virgule), poser
+   `NEXT_PUBLIC_DOMAINE_CLIENTS`, puis **redéployer** (variable de build).
+3. Keycloak, client `regie-selfizee` du realm `regie` : *Valid redirect URIs*, *Valid post logout redirect URIs* et
+   *Web origins* (ci-dessus). En DEV (03/12/2026), la console enregistre mais Keycloak garde l’ancienne version du client
+   (erreurs « Paramètre invalide : redirect_uri », puis CORS sur `/token`) jusqu’à un **Restart** du service Keycloak.
+4. Coolify, API Régie : `APP_URL_CLIENTS` et `CORS_ORIGIN`, puis redéployer.
+
+Une ancienne invitation (`/?compte=client` sur l'adresse des salariés) est renvoyée vers l'adresse des clients.
 
 ---
 
 ## 4. Recette (DEV)
 1. *Entreprises* → nouvelle entreprise, deux lieux.
 2. Nouveau compte (profil « Client régie – admin »), e-mail d'invitation reçu, mot de passe choisi.
-3. Page d'accueil → e-mail du client → connexion client : seuls les deux lieux, seules les pages du profil.
+3. Adresse des clients (ou, avec une seule adresse, page d'accueil → e-mail du client) → connexion client : seuls les deux lieux, seules les pages du profil.
 4. Avec ce compte, ouvrir une autre app Konitys : refus (pas de session `konitys`).
 5. *Mon entreprise* → inviter un collègue limité à un lieu ; il ne voit que ce lieu.
 6. Désactiver l'entreprise : plus aucun de ses comptes n'entre.

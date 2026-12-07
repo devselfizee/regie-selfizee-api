@@ -38,7 +38,49 @@ export interface ChampsSeance {
   /** Adresses e-mail tapées sur la borne, normalisées (minuscules, sans doublon, invalides écartées) */
   adressesPartage: string[];
   numeriqueSeul: boolean;
+  /**
+   * Imprimante du premier tirage (logiciel de la borne, annoncé le 04/12/2026) : numéro de série, modèle (« DNP DS620 »),
+   * file d'impression sur la borne (« DP-DS620 (Copie 1) », ce qui distingue deux imprimantes d'une même borne quand le
+   * numéro manque). null pour une photo non imprimée, une borne plus ancienne ou une valeur vide.
+   */
+  printerSerial: string | null;
+  printerModel: string | null;
+  printerQueue: string | null;
+  /** print_jobs : un tirage par entrée, seulement quand le « +1 » de la séance est sorti sur une autre imprimante */
+  printJobs: PrintJob[] | null;
   brut: Record<string, unknown>;
+}
+
+/** Un tirage de print_jobs, avec les noms de clés du JSON de la borne (recherche « photos d'une imprimante »). */
+export interface PrintJob {
+  /** « 2026-12-04 21:03:40 », heure locale de la borne, telle qu'écrite */
+  date: string | null;
+  copies: number | null;
+  printer_serial: string | null;
+  printer_model: string | null;
+  printer_queue: string | null;
+}
+
+/**
+ * Clés de l'imprimante : lues sans jamais refuser le JSON. Une valeur absente, vide ou d'un autre type donne null ; un
+ * fichier refusé, c'est une séance sans photo_uuid ni dates (demande de l'équipe borne du 04/12/2026).
+ */
+const texteImprimante = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, 120) : null);
+
+/** print_jobs → tirages propres (objets seulement, 20 au plus) ; null si absent ou vide. */
+function tiragesImprimantes(v: unknown): PrintJob[] | null {
+  if (!Array.isArray(v)) return null;
+  const tirages = v
+    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
+    .slice(0, 20)
+    .map((t) => ({
+      date: texteImprimante(t.date),
+      copies: typeof t.copies === "number" && Number.isInteger(t.copies) && t.copies >= 0 ? t.copies : null,
+      printer_serial: texteImprimante(t.printer_serial),
+      printer_model: texteImprimante(t.printer_model),
+      printer_queue: texteImprimante(t.printer_queue),
+    }));
+  return tirages.length ? tirages : null;
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -118,6 +160,7 @@ export function lireJsonSeance(texte: string): ChampsSeance {
     throw new JsonSeanceIllisible(r.error.issues.map((i) => `${i.path.join(".") || "racine"} : ${i.message}`).join(" ; "));
   }
   const d = r.data;
+  const o = d as Record<string, unknown>;
   return {
     photoUuid: identifiantSeance(d.photo_uuid),
     datePhoto: dateLocaleBorne(d.date_photo),
@@ -129,6 +172,10 @@ export function lireJsonSeance(texte: string): ChampsSeance {
     nomFichier: d.name_photo?.trim() || d.filename?.trim() || null,
     adressesPartage: adressesPartage(d.shareWithOthers),
     numeriqueSeul: d.digital_only === true,
+    printerSerial: texteImprimante(o.printer_serial),
+    printerModel: texteImprimante(o.printer_model),
+    printerQueue: texteImprimante(o.printer_queue),
+    printJobs: tiragesImprimantes(o.print_jobs),
     brut: d as Record<string, unknown>,
   };
 }

@@ -90,6 +90,11 @@ const GROUPES: Groupe[] = [
       { key: "interventions.edit", label: "Saisir les interventions sur les bornes" },
       { key: "couts.edit", label: "Saisir les coûts des bornes" },
       { key: "supervision.view", label: "Voir l'état en direct des bornes (monitoring, papier)" },
+      {
+        key: "mqtt.manage",
+        label: "Gérer les comptes MQTT des bornes",
+        description: "Créer le compte MQTT d'une borne, de son agent ou de son routeur, réinitialiser son mot de passe, le désactiver. Le mot de passe n'est affiché qu'une fois.",
+      },
       { key: "imports.manage", label: "Consulter et traiter les envois des bornes", description: "Journal des bornes, erreurs d'import, rejouer un lot." },
     ],
   },
@@ -114,6 +119,11 @@ const GROUPES: Groupe[] = [
       { key: "medias.view", label: "Voir les photos et vidéos des séances" },
       { key: "medias.manage", label: "Relancer les téléchargements de médias" },
       { key: "souvenir.contacts_view", label: "Voir et exporter les contacts laissés par les invités (page souvenir)", description: "Données personnelles : e-mails des invités." },
+      {
+        key: "souvenir.contacts_selfizee_view",
+        label: "Voir aussi les contacts opt-in Selfizee (page souvenir)",
+        description: "Invités qui ont accepté les nouveautés Selfizee sans forcément les bons plans du lieu : réservé à Selfizee, jamais au lieu.",
+      },
     ],
   },
   {
@@ -176,8 +186,42 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 9, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 11, groups: GROUPES };
 }
+
+/**
+ * Droits qu'un compte du realm « regie » (client d'une entreprise, apporteur d'affaires) peut recevoir de ses profils :
+ * les autres sont ignorés pour lui, même cochés par erreur dans un de ses profils de l'Admin Panel. Retour de Seb du
+ * 05/12/2026 : la fiche d'un lieu (onglet Informations, modification) et le suivi sont pour Selfizee seulement.
+ * Les quatre blocs de Seb : stats CA (tableau de bord, analyses, ventes du lieu), configuration, commissions, photos.
+ */
+export const DROITS_COMPTES_REGIE = new Set([
+  "app.access",
+  "lieux.view_own",
+  // Stats CA : tableau de bord et analyses de ses lieux, page des ventes (paiements)
+  "pages.tableau_de_bord.view",
+  "pages.analyse.view",
+  "pages.comportements.view",
+  "ventes.view",
+  "ventes.export",
+  "pages.paiements.view",
+  "paiements.view",
+  // Configuration des événements de ses lieux
+  "evenements.view",
+  "evenements.edit",
+  // Commissions
+  "pages.commissions.view",
+  "commissions.view",
+  // Photos des séances et contacts laissés par les invités
+  "medias.view",
+  "souvenir.contacts_view",
+  // Client admin : les comptes de son entreprise
+  "pages.mon_entreprise.view",
+  "comptes_entreprise.manage",
+  // Apporteur d'affaires
+  "pages.mes_apports.view",
+  "apporteurs.view_own",
+]);
 
 /** Toutes les clés du schéma (contrôle des fautes de frappe dans les tests) */
 export const CLES = new Set(GROUPES.flatMap((g) => g.permissions.map((p) => p.key)));

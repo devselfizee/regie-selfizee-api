@@ -10,6 +10,8 @@ import { purgerMedias, telechargerEnAttente } from "./synchro-pikcloud/telecharg
 import { purgerSouvenir, rattraperLivraisons } from "./souvenir/donnees.js";
 import { purgerJournal } from "./config-evenement/programmeBorne.js";
 import { envoyerEnAttente } from "./souvenir/envois.js";
+import { mqttActif } from "./mqtt/config.js";
+import { demarrerCollecteur, purgerEvenementsAppareils } from "./mqtt/collecteur.js";
 
 const MINUTE = 60_000;
 const HEURE_RECAP = 8; // récapitulatif quotidien des alertes, heure de Paris
@@ -88,6 +90,20 @@ export function demarrerPlanificateur() {
     purgerJournal()
       .then((n) => n && console.log(`Journal des téléchargements : ${n} ligne(s) de plus de 180 jours supprimée(s)`))
       .catch((err) => console.error("Purge du journal des téléchargements :", err));
+
+  // MQTT (document de Sébastien du 30/11/2026) : collecteur seulement si MQTT_URL est configuré ; événements 90 jours
+  const purgeMqtt = () =>
+    purgerEvenementsAppareils()
+      .then((n) => n && console.log(`MQTT : ${n} événement(s) de plus de 90 jours supprimé(s)`))
+      .catch((err) => console.error("Purge des événements MQTT :", err));
+  if (mqttActif()) {
+    try {
+      demarrerCollecteur();
+    } catch (err) {
+      console.error("MQTT : collecteur non démarré :", err);
+    }
+  }
+  setInterval(purgeMqtt, 6 * 60 * MINUTE);
 
   setTimeout(() => {
     purgeSouvenir();

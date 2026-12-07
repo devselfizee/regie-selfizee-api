@@ -5,10 +5,10 @@
 import { prisma } from "../lib/prisma.js";
 import { HttpError } from "../lib/http.js";
 import { activerCompte, creerCompte, envoyerInvitation } from "../lib/keycloakRegie.js";
-import { libellesProfilsService, profilsClientsAutorises } from "../permissions/droitsProfils.js";
+import { libellesProfilsService, profilApporteur, profilsClientsAutorises } from "../permissions/droitsProfils.js";
 
 export const selectCompte = {
-  id: true, email: true, nom: true, prenom: true, isActive: true, profilId: true, keycloakSub: true, invitationEnvoyeeLe: true, createdAt: true,
+  id: true, email: true, nom: true, prenom: true, isActive: true, profilId: true, profilIds: true, keycloakSub: true, invitationEnvoyeeLe: true, createdAt: true,
   accesLieux: { select: { lieuId: true } },
 } as const;
 
@@ -28,10 +28,12 @@ export async function profilsProposes(libellesSecours: Record<number, string> = 
   return ids.map((id) => ({ id, libelle: libelles[id] ?? `Profil n° ${id}` }));
 }
 
-function verifierProfil(profilId: number) {
+/** Les profils cochés font partie de REGIE_PROFILS_CLIENTS ; au moins un */
+function verifierProfils(profilIds: number[]) {
   const autorises = profilsClientsAutorises();
   if (!autorises.length) throw new HttpError(503, "PROFILS_CLIENTS_NON_CONFIGURES", "Aucun profil client n'est configuré (REGIE_PROFILS_CLIENTS).");
-  if (!autorises.includes(profilId)) throw new HttpError(400, "PROFIL_NON_AUTORISE", "Ce profil ne peut pas être attribué à un compte client.");
+  if (!profilIds.length) throw new HttpError(400, "SANS_PROFIL", "Cochez au moins un accès.");
+  if (profilIds.some((p) => !autorises.includes(p))) throw new HttpError(400, "PROFIL_NON_AUTORISE", "Un de ces profils ne peut pas être attribué à un compte client.");
 }
 
 /** Les lieux cochés appartiennent à l'entreprise, sans doublon */
@@ -56,13 +58,14 @@ export interface NouveauCompte {
   email: string;
   prenom: string;
   nom: string;
-  profilId: number;
+  /** Accès cochés : profils de l'Admin Panel (REGIE_PROFILS_CLIENTS) */
+  profilIds: number[];
   lieuIds: number[];
 }
 
 /** Crée le compte dans la Régie et dans Keycloak, puis envoie l'invitation (choix du mot de passe) */
 export async function creerCompteClient(entrepriseId: number, d: NouveauCompte) {
-  verifierProfil(d.profilId);
+  verifierProfils(d.profilIds);
   const entreprise = await prisma.entreprise.findUnique({ where: { id: entrepriseId }, select: { actif: true } });
   if (!entreprise) throw new HttpError(404, "INTROUVABLE");
   if (!entreprise.actif) throw new HttpError(400, "ENTREPRISE_INACTIVE", "Cette entreprise est désactivée.");
@@ -75,7 +78,7 @@ export async function creerCompteClient(entrepriseId: number, d: NouveauCompte) 
   const keycloakSub = await creerCompte({ email, prenom: d.prenom.trim(), nom: d.nom.trim() });
   const compte = await prisma.user.create({
     data: {
-      compte: "REGIE", email, prenom: d.prenom.trim(), nom: d.nom.trim(), keycloakSub, entrepriseId, profilId: d.profilId,
+      compte: "REGIE", email, prenom: d.prenom.trim(), nom: d.nom.trim(), keycloakSub, entrepriseId, profilIds: [...new Set(d.profilIds)],
       role: "PARTENAIRE", accesLieux: { create: lieuIds.map((lieuId) => ({ lieuId })) },
     },
     select: { id: true },
@@ -103,21 +106,21 @@ export async function renvoyerInvitation(entrepriseId: number, id: number) {
 }
 
 /**
- * Profil, lieux, activation. `auteurId` : la personne qui modifie, si c'est un compte de l'entreprise (client admin) :
+ * Accès (profils cochés), lieux, activation. `auteurId` : la personne qui modifie, si c'est un compte de l'entreprise (client admin) :
  * elle ne peut ni se désactiver ni changer son propre profil (pour ne pas se couper l'accès).
  */
-export async function modifierCompteClient(entrepriseId: number, id: number, p: { profilId?: number; lieuIds?: number[]; isActive?: boolean }, auteurId?: number) {
+export async function modifierCompteClient(entrepriseId: number, id: number, p: { profilIds?: number[]; lieuIds?: number[]; isActive?: boolean }, auteurId?: number) {
   const c = await compteDeLEntreprise(entrepriseId, id);
-  if (auteurId === id && (p.isActive === false || p.profilId !== undefined)) {
-    throw new HttpError(400, "AUTO_RETRAIT", "Vous ne pouvez pas désactiver votre propre compte ni changer votre profil.");
+  if (auteurId === id && (p.isActive === false || p.profilIds !== undefined)) {
+    throw new HttpError(400, "AUTO_RETRAIT", "Vous ne pouvez pas désactiver votre propre compte ni changer vos propres accès.");
   }
-  if (p.profilId !== undefined) verifierProfil(p.profilId);
+  if (p.profilIds !== undefined) verifierProfils(p.profilIds);
   const lieuIds = p.lieuIds === undefined ? undefined : await lieuxDeLEntreprise(entrepriseId, p.lieuIds);
   if (p.isActive !== undefined && p.isActive !== c.isActive && c.keycloakSub) await activerCompte(c.keycloakSub, p.isActive);
   await prisma.user.update({
     where: { id },
     data: {
-      ...(p.profilId !== undefined ? { profilId: p.profilId } : {}),
+      ...(p.profilIds !== undefined ? { profilIds: [...new Set(p.profilIds)], profilId: null } : {}),
       ...(p.isActive !== undefined ? { isActive: p.isActive } : {}),
       ...(lieuIds ? { accesLieux: { deleteMany: {}, create: lieuIds.map((lieuId) => ({ lieuId })) } } : {}),
     },
@@ -127,3 +130,63 @@ export async function modifierCompteClient(entrepriseId: number, id: number, p: 
 /** Lieux de l'entreprise (pour cocher ceux d'un compte) */
 export const lieuxEntreprise = (entrepriseId: number) =>
   prisma.lieu.findMany({ where: { entrepriseId, supprimeLe: null }, select: { id: true, enseigne: true, ville: true }, orderBy: { enseigne: "asc" } });
+
+// ─── Apporteurs d'affaires (03/12/2026) ────────────────────────────────────────────────────────────────────────────
+// Comptes du realm « regie » sans entreprise, avec le profil REGIE_PROFIL_APPORTEUR : ils ne voient que « Mes apports ».
+// Invités depuis la page Apporteurs, comme un client.
+
+const whereApporteur = (profilId: number) => ({ compte: "REGIE" as const, entrepriseId: null, profilId });
+
+function profilApporteurRequis(): number {
+  const p = profilApporteur();
+  if (!p) throw new HttpError(503, "PROFIL_APPORTEUR_NON_CONFIGURE", "Le profil des apporteurs n'est pas configuré (REGIE_PROFIL_APPORTEUR).");
+  return p;
+}
+
+/** Comptes apporteurs (pour les choisir dans la page Apporteurs) */
+export async function listerApporteurs() {
+  const p = profilApporteur();
+  if (!p) return [];
+  return prisma.user.findMany({
+    where: whereApporteur(p),
+    orderBy: [{ isActive: "desc" }, { nom: "asc" }, { prenom: "asc" }],
+    select: { id: true, email: true, nom: true, prenom: true, isActive: true, invitationEnvoyeeLe: true },
+  });
+}
+
+/** Crée le compte apporteur (Régie + Keycloak) et envoie l'invitation */
+export async function creerCompteApporteur(d: { email: string; prenom: string; nom: string }) {
+  const profilId = profilApporteurRequis();
+  const email = d.email.trim().toLowerCase();
+  const existant = await prisma.user.findUnique({ where: { compte_email: { compte: "REGIE", email } }, select: { entrepriseId: true } });
+  if (existant) {
+    throw new HttpError(409, "COMPTE_EXISTANT", existant.entrepriseId ? "Cette adresse a déjà un compte client : inutile de l'inviter, choisissez-la directement dans « Rattacher un apporteur à un lieu »." : "Cet apporteur a déjà un compte.");
+  }
+  const keycloakSub = await creerCompte({ email, prenom: d.prenom.trim(), nom: d.nom.trim() });
+  const compte = await prisma.user.create({
+    data: { compte: "REGIE", email, prenom: d.prenom.trim(), nom: d.nom.trim(), keycloakSub, entrepriseId: null, profilId, role: "PARTENAIRE" },
+    select: { id: true },
+  });
+  await inviter(compte.id, keycloakSub);
+  return compte.id;
+}
+
+async function compteApporteur(id: number) {
+  const c = await prisma.user.findFirst({ where: { id, ...whereApporteur(profilApporteurRequis()) }, select: { id: true, keycloakSub: true, isActive: true } });
+  if (!c) throw new HttpError(404, "INTROUVABLE");
+  return c;
+}
+
+export async function renvoyerInvitationApporteur(id: number) {
+  const c = await compteApporteur(id);
+  if (!c.keycloakSub) throw new HttpError(400, "COMPTE_SANS_KEYCLOAK", "Ce compte n'a pas de compte Keycloak.");
+  if (!c.isActive) throw new HttpError(400, "COMPTE_DESACTIVE", "Réactivez le compte avant de renvoyer l'invitation.");
+  await inviter(c.id, c.keycloakSub);
+}
+
+/** Active ou désactive le compte apporteur (ses règles et son historique restent) */
+export async function activerApporteur(id: number, actif: boolean) {
+  const c = await compteApporteur(id);
+  if (actif !== c.isActive && c.keycloakSub) await activerCompte(c.keycloakSub, actif);
+  await prisma.user.update({ where: { id }, data: { isActive: actif } });
+}

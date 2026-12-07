@@ -44,7 +44,9 @@ model User {
   isActive            Boolean     @default(true) @map("is_active")
   // Compte régie : son entreprise, et le profil de l'Admin Panel qui fait ses droits (choisi dans la Régie, défini dans l'Admin Panel)
   entrepriseId        Int?        @map("entreprise_id")
-  profilId            Int?        @map("profil_id")
+  profilId            Int?        @map("profil_id") // apporteur d'affaires (REGIE_PROFIL_APPORTEUR)
+  // Compte client : profils de l'Admin Panel cochés à l'invitation (stats, configuration, commissions, photos, admin…)
+  profilIds           Int[]       @default([]) @map("profil_ids")
   invitationEnvoyeeLe DateTime?   @map("invitation_envoyee_le") @db.Timestamptz(3)
   entreprise          Entreprise? @relation(fields: [entrepriseId], references: [id], onDelete: SetNull)
   createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -536,6 +538,11 @@ model Borne {
   utilisationsCarteLieu  UtilisationCarteLieu[]
   medias                 Media[]
   installationsEvenement InstallationEvenement[]
+
+  // MQTT (document de Sébastien du 30/11/2026) : comptes de la borne, de son agent et de son routeur ; état et événements
+  comptesMqtt         CompteMqtt[]
+  etatsAppareils      EtatAppareil[]
+  evenementsAppareils EvenementAppareil[]
 
   @@map("bornes")
 }
@@ -1088,6 +1095,9 @@ model Alerte {
 }
 
 enum TypeAlerte {
+  // MQTT (document de Sébastien du 30/11/2026) : borne ou agent hors ligne (testament), appli qui plante en boucle
+  APPAREIL_HORS_LIGNE
+  APPLI_PLANTE_EN_BOUCLE
   BAISSE_CA
   ZERO_VENTE
   BORNE_MUETTE
@@ -1712,6 +1722,15 @@ model Media {
   test          Boolean   @default(false)
   brut          Json? // JSON de la séance tel que reçu
 
+  // Imprimante du premier tirage, lue dans le JSON (logiciel de la borne, annoncé le 04/12/2026) : retrouver les photos
+  // d'une imprimante, même échangée ou déplacée d'une borne à l'autre. Mêmes noms que les clés du JSON. Vides pour une
+  // photo non imprimée ou une borne plus ancienne.
+  printerSerial String? @map("printer_serial") // numéro de série ; null quand la machine ne le donne pas
+  printerModel  String? @map("printer_model") // « DNP DS620 »
+  printerQueue  String? @map("printer_queue") // file d'impression sur la borne : distingue deux imprimantes sans numéro
+  // print_jobs : un objet par tirage (date, copies, printer_*), seulement quand le « +1 » est sorti sur une autre imprimante
+  printJobs     Json?   @map("print_jobs")
+
   // Fichier JSON (data)
   dataUrl        String?       @map("data_url")
   dataStatut     FichierStatut @default(ABSENT) @map("data_statut")
@@ -1744,6 +1763,9 @@ model Media {
   @@index([dataStatut])
   @@index([mediaStatut])
   @@index([dateSave])
+  @@index([printerSerial])
+  @@index([borneId, printerQueue])
+  @@index([printJobs(ops: JsonbPathOps)], type: Gin)
   @@map("medias")
 }
 
@@ -2119,4 +2141,72 @@ model ZipBooth {
   deposePar User? @relation("ZipBoothDeposePar", fields: [deposeParId], references: [id], onDelete: SetNull)
 
   @@map("zips_booth")
+}
+
+// ─── MQTT (document de Sébastien « Broker MQTT Selfizee » du 30/11/2026) ───────────────────────────
+// Sujets selfizee/<type>/<identifiant>/<canal>. La Régie crée les comptes (compte parc-admin), lit l'état et les
+// événements (compte parc-lecture) ; le mot de passe d'un compte n'est jamais gardé ici, il est affiché une fois.
+
+enum TypeAppareilMqtt {
+  BORNE
+  AGENT
+  ROUTEUR
+  CABINE
+}
+
+model CompteMqtt {
+  id           Int              @id @default(autoincrement())
+  // <type>-<identifiant> : borne-S476, agent-S476, routeur-S476
+  compte       String           @unique
+  type         TypeAppareilMqtt
+  identifiant  String
+  borneId      Int?             @map("borne_id")
+  actif        Boolean          @default(true)
+  creeLe       DateTime         @default(now()) @map("cree_le") @db.Timestamptz(3)
+  creeParId    Int?             @map("cree_par_id")
+  // Dernière création ou réinitialisation du mot de passe (le mot de passe lui-même n'est pas gardé)
+  motDePasseLe DateTime         @default(now()) @map("mot_de_passe_le") @db.Timestamptz(3)
+  desactiveLe  DateTime?        @map("desactive_le") @db.Timestamptz(3)
+
+  borne Borne? @relation(fields: [borneId], references: [id], onDelete: SetNull)
+
+  @@index([borneId])
+  @@map("comptes_mqtt")
+}
+
+/** Dernier état connu d'un appareil (sujet etat, retenu) et sa dernière télémétrie */
+model EtatAppareil {
+  id                Int              @id @default(autoincrement())
+  // <type>/<identifiant> : agent/S476
+  cle               String           @unique
+  type              TypeAppareilMqtt
+  identifiant       String
+  borneId           Int?             @map("borne_id")
+  enLigne           Boolean          @map("en_ligne")
+  etat              Json?
+  telemetrie        Json?
+  etatRecuLe        DateTime?        @map("etat_recu_le") @db.Timestamptz(3)
+  telemetrieRecueLe DateTime?        @map("telemetrie_recue_le") @db.Timestamptz(3)
+  misAJourLe        DateTime         @updatedAt @map("mis_a_jour_le") @db.Timestamptz(3)
+
+  borne Borne? @relation(fields: [borneId], references: [id], onDelete: SetNull)
+
+  @@index([borneId])
+  @@map("etats_appareils")
+}
+
+/** Faits datés publiés par les appareils (sujet evenement) : gardés 90 jours */
+model EvenementAppareil {
+  id          BigInt           @id @default(autoincrement())
+  type        TypeAppareilMqtt
+  identifiant String
+  borneId     Int?             @map("borne_id")
+  contenu     Json
+  recuLe      DateTime         @default(now()) @map("recu_le") @db.Timestamptz(3)
+
+  borne Borne? @relation(fields: [borneId], references: [id], onDelete: SetNull)
+
+  @@index([borneId, recuLe])
+  @@index([recuLe])
+  @@map("evenements_appareils")
 }

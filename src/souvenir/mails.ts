@@ -38,7 +38,7 @@ export const lieuEtVille = (lieu: string, ville: string) => (ville ? `${lieu}, $
 
 /** Raison du pied des mails liés à une séance. */
 export const raisonSeance = (lieu: string, ville: string, date: Date) =>
-  `Tu reçois ce mail parce que tu as demandé tes photos sur une borne Selfizee à ${lieuEtVille(lieu, ville)}, le ${jourMoisAn(date)}.`;
+  `Tu reçois ce mail parce que tu as demandé ta photo sur une borne Selfizee à ${lieuEtVille(lieu, ville)}, le ${jourMoisAn(date)}.`;
 
 const ARIAL = "font-family:Arial,Helvetica,sans-serif;";
 const NOIR = "font-family:'Arial Black',Arial,Helvetica,sans-serif;font-weight:900;";
@@ -106,14 +106,13 @@ export interface DonneesLivraison {
   page: string;
   /** Code de séance imprimé ; absent : ni bloc de réimpression ni rappel du code (§ 11) */
   codeSeance?: string;
-  /** Prix minimum de la grille, en euros */
-  prixMin?: number;
   /** Aperçu hébergé de la photo (500 px), distinct de la pièce jointe */
   apercu?: string;
   /** Lien (suivi) vers l'avis Google ; absent : pas de bloc avis */
   avis?: string;
   instagram: string;
-  tiktok: string;
+  /** Page Facebook (celle de Selfizee pour l'instant : retour du 04/12, TikTok retiré du mail) */
+  facebook: string;
   /** Texte du bloc partage (@selfizee par défaut) */
   hashtag: string;
   avecGif: boolean;
@@ -124,27 +123,29 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
   const lieu = h(d.lieu);
   const code = d.codeSeance ? h(d.codeSeance) : null;
   const pj = d.avecGif ? "Ta photo et ton GIF sont en pièces jointes. Mets-les partout." : "Ta photo est en pièce jointe. Mets-la partout.";
+  // Une séance, une photo : tout au singulier (retour du 04/12 : « Tes photos… » ne collait pas)
+  const reste = d.avecGif ? "Ta photo et ton GIF restent" : "Ta photo reste";
   const lignes = [
-    titre("Tes photos<br>sont là."),
+    titre("Ta photo<br>est là."),
     ligne(`${h(lieuEtVille(d.lieu, d.ville))} · ${jourMois(d.date)} · ${heure(d.date)}`, `padding:0 0 24px;${ARIAL}font-size:16px;line-height:1.4;color:#f7f1ff;`),
     d.apercu
       ? `  <tr><td align="center" style="padding:16px 0 26px;">
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="270" style="box-shadow:10px 10px 0 #ff3da8;"><tr><td bgcolor="#ffffff" style="padding:10px 10px 12px;">
-      <img src="${h(d.apercu)}" width="250" alt="Ta photo" style="display:block;border:0;width:250px;height:auto;">
+      <a href="${h(d.page)}" style="display:block;text-decoration:none;"><img src="${h(d.apercu)}" width="250" alt="Ta photo" style="display:block;border:0;width:250px;height:auto;"></a>
       <div style="padding-top:10px;${ARIAL}font-size:10px;letter-spacing:1px;color:#1b1300;text-transform:uppercase;text-align:center;">Selfizee × ${lieu} · ${court(d.date)}</div>
     </td></tr></table>
   </td></tr>`
       : "",
     ligne(pj, `padding:0 0 6px;${ARIAL}font-size:15px;font-weight:bold;color:#f7f1ff;`),
     ligne(
-      `Toutes tes photos restent 90 jours sur <a href="${h(d.page)}" style="color:#ffe14d;font-weight:bold;">ta page</a>.` +
+      `${reste} 90 jours sur <a href="${h(d.page)}" style="color:#ffe14d;font-weight:bold;">ta page</a>.` +
         (code ? `<br>Ton code, si tu n'as plus le lien : <b style="color:#f7f1ff;font-family:'Courier New',monospace;letter-spacing:3px;font-size:16px;">${code}</b>` : ""),
       `padding:0 0 34px;${ARIAL}font-size:13px;line-height:1.6;color:#cbbfe0;`
     ),
     code
       ? bloc(
           `${d.apercu ? `      <div style="padding:0 0 14px;">${eventail([d.apercu, d.apercu, d.apercu], 72)}</div>\n` : ""}      <div style="${NOIR}font-size:17px;line-height:1.2;text-transform:uppercase;color:#f7f1ff;">Réimprime ta photo<br>pour un pote</div>
-      <div style="padding:10px 0 4px;${ARIAL}font-size:14px;line-height:1.55;color:#cbbfe0;">Elle est trop bien pour rester seule : un tirage de plus pour chacun. Sur l'écran d'accueil de la borne, appuie sur <b style="color:#f7f1ff;">Réimprimer</b> et tape ton code <b style="color:#f7f1ff;font-family:'Courier New',monospace;letter-spacing:2px;">${code}</b>.${d.prixMin ? ` Dès ${euros(d.prixMin)}.` : ""}</div>`,
+      <div style="padding:10px 0 4px;${ARIAL}font-size:14px;line-height:1.55;color:#cbbfe0;">Elle est trop bien pour rester seule : un tirage de plus pour chacun. Sur l'écran d'accueil de la borne, appuie sur <b style="color:#f7f1ff;">Réimprimer</b> et tape ton code <b style="color:#f7f1ff;font-family:'Courier New',monospace;letter-spacing:2px;">${code}</b>.</div>`,
           "#2b1d44"
         )
       : "",
@@ -158,9 +159,9 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
         )
       : "",
     bloc(
-      `      <div style="${NOIR}font-size:17px;line-height:1.2;text-transform:uppercase;color:#1b1300;">Partage tes photos</div>
+      `      <div style="${NOIR}font-size:17px;line-height:1.2;text-transform:uppercase;color:#1b1300;">Partage ta photo</div>
       <div style="padding:10px 0 18px;${ARIAL}font-size:14px;line-height:1.55;color:#4a3f1a;">En story ou en post, taggue <b>${h(d.hashtag)}</b> et le lieu : on repartage les plus belles.</div>
-      <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td bgcolor="#1b1300" style="border-radius:999px;"><a href="${h(d.instagram)}" style="display:block;padding:10px 20px;${ARIAL}font-weight:bold;font-size:13px;color:#ffe14d;text-decoration:none;">Instagram</a></td><td width="10"></td><td bgcolor="#1b1300" style="border-radius:999px;"><a href="${h(d.tiktok)}" style="display:block;padding:10px 20px;${ARIAL}font-weight:bold;font-size:13px;color:#ffe14d;text-decoration:none;">TikTok</a></td></tr></table>`,
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td bgcolor="#1b1300" style="border-radius:999px;"><a href="${h(d.instagram)}" style="display:block;padding:10px 20px;${ARIAL}font-weight:bold;font-size:13px;color:#ffe14d;text-decoration:none;">Instagram</a></td><td width="10"></td><td bgcolor="#1b1300" style="border-radius:999px;"><a href="${h(d.facebook)}" style="display:block;padding:10px 20px;${ARIAL}font-weight:bold;font-size:13px;color:#ffe14d;text-decoration:none;">Facebook</a></td></tr></table>`,
       "#fdf4cf"
     ),
     ligne(
@@ -173,17 +174,21 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
     `${lieuEtVille(d.lieu, d.ville)} · ${jourMois(d.date)} · ${heure(d.date)}`,
     "",
     d.avecGif ? "Ta photo et ton GIF sont en pièces jointes." : "Ta photo est en pièce jointe.",
-    `Toutes tes photos restent 90 jours sur ta page : ${d.page}`,
-    ...(d.codeSeance ? [`Ton code, si tu n'as plus le lien : ${d.codeSeance}`, "", `Réimprime ta photo pour un pote : sur l'écran d'accueil de la borne, appuie sur Réimprimer et tape ton code ${d.codeSeance}.${d.prixMin ? ` Dès ${euros(d.prixMin)}.` : ""}`] : []),
+    `${reste} 90 jours sur ta page : ${d.page}`,
+    ...(d.codeSeance ? [`Ton code, si tu n'as plus le lien : ${d.codeSeance}`, "", `Réimprime ta photo pour un pote : sur l'écran d'accueil de la borne, appuie sur Réimprimer et tape ton code ${d.codeSeance}.`] : []),
     ...(d.avis ? ["", `Tu as aimé ta soirée à ${d.lieu} ? Laisse un avis Google : ${d.avis}`] : []),
     "",
-    `Partage tes photos : taggue ${d.hashtag} et le lieu. Instagram : ${d.instagram} · TikTok : ${d.tiktok}`,
+    `Partage ta photo : taggue ${d.hashtag} et le lieu. Instagram : ${d.instagram} · Facebook : ${d.facebook}`,
     "",
     ...piedTexte(d.pied),
   ].join("\n");
   return {
-    sujet: `Tes photos de ${d.lieu} sont là`,
-    html: gabarit(d.avecGif ? "Photo et GIF en pièces jointes, toutes tes photos sur ta page." : "Ta photo en pièce jointe, toutes tes photos sur ta page.", lignes.filter(Boolean).join("\n"), d.pied),
+    sujet: `Ta photo de ${d.lieu} est là`,
+    html: gabarit(
+      d.avecGif ? "Ta photo et ton GIF en pièces jointes, et sur ta page pendant 90 jours." : "Ta photo en pièce jointe, et sur ta page pendant 90 jours.",
+      lignes.filter(Boolean).join("\n"),
+      d.pied
+    ),
     texte,
   };
 }
@@ -265,7 +270,7 @@ export interface DonneesIntrouvable {
 
 export function mailIntrouvable(d: DonneesIntrouvable): MailPret {
   const ou = lieuEtVille(d.lieu, d.ville);
-  const corps = `Tu as demandé tes photos à ${ou}, le ${jourMoisAn(d.date)}, mais la borne ne nous les a pas encore envoyées.`;
+  const corps = `Tu as demandé ta photo à ${ou}, le ${jourMoisAn(d.date)}, mais la borne ne nous l'a pas encore envoyée.`;
   const lignes = [
     titre("On cherche<br>ta photo.", 16),
     ligne(h(corps), `padding:0 0 14px;${ARIAL}font-size:16px;line-height:1.5;color:#f7f1ff;`),

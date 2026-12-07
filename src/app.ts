@@ -3,7 +3,6 @@ import cors from "cors";
 import { authMiddleware, estCompteRegie } from "./middleware/auth.js";
 import { entreprisesRouter } from "./routes/entreprises.js";
 import { monEntrepriseRouter } from "./routes/monEntreprise.js";
-import { connexionRouter } from "./routes/connexion.js";
 import { ingestionRouter } from "./routes/ingestion.js";
 import { importsRouter } from "./routes/imports.js";
 import { referentielRouter } from "./routes/referentiel.js";
@@ -28,6 +27,7 @@ import { codesRemiseRouter } from "./routes/codesRemise.js";
 import { cartesLieuRouter } from "./routes/cartesLieu.js";
 import { privatisationsRouter } from "./routes/privatisations.js";
 import { supervisionRouter } from "./routes/supervision.js";
+import { mqttBornesRouter, mqttRouter } from "./routes/mqtt.js";
 import { calendrierMarketingRouter } from "./routes/calendrierMarketing.js";
 import { concurrentsRouter } from "./routes/concurrents.js";
 import { demoRouter } from "./routes/demo.js";
@@ -100,14 +100,6 @@ export function creerApp() {
     cors({ origin: process.env.CORS_ORIGIN?.split(",").map((s) => s.trim()) ?? "*" }),
     express.json({ limit: "2kb" }),
     mesPhotosRouter
-  );
-
-  // Accueil du front : vers quelle connexion (salarié ou client) envoyer cet e-mail ; limité en fréquence
-  app.use(
-    "/public/v1/connexion",
-    cors({ origin: process.env.CORS_ORIGIN?.split(",").map((s) => s.trim()) ?? "*" }),
-    express.json({ limit: "2kb" }),
-    connexionRouter
   );
 
   // Page souvenir (myevent.selfizee.fr) : séances et codes pour son serveur (secret partagé), visuels sur URL signée
@@ -212,6 +204,9 @@ export function creerApp() {
   app.use("/api/cartes-lieu", requirePerm("cartes_lieu.view"), cartesLieuRouter);
   app.use("/api/privatisations", requirePerm("ventes.view"), privatisationsRouter);
   app.use("/api/supervision", requirePerm("supervision.view"), supervisionRouter);
+  // MQTT : état en direct et comptes des appareils (document de Sébastien du 30/11/2026)
+  app.use("/api/bornes", requirePerm("bornes.view"), mqttBornesRouter);
+  app.use("/api/mqtt", mqttRouter);
   app.use("/api/calendrier-marketing", calendrierMarketingRouter);
   app.use("/api/concurrents", requirePerm("prospects.view"), concurrentsRouter);
   app.use("/api/demo", requirePerm("demo.manage"), demoRouter);

@@ -1,4 +1,5 @@
 import { prisma } from "./prisma.js";
+import { APRES_PAIEMENT_MS, AVANT_PAIEMENT_MS, photoUuidsDesVentes, rapprocherParHeure, VENTE_REELLE } from "./seancesVentes.js";
 import { EXTENSIONS_VIDEO, extensionDuChemin, lireBuffer } from "./stockage.js";
 
 // Aperçus des ventes d'après la table medias (synchro PikCloud). Le lien se fait par photo_uuid
@@ -51,43 +52,88 @@ export async function apercusSeances(photoUuids: (string | null | undefined)[]):
   return resultat;
 }
 
-// Une séance : la prise de vue précède le paiement de quelques secondes à quelques minutes (choix du cadre,
-// révélation, offre, « +1 pour un pote »). Au-delà de 10 minutes, ce n'est plus la même séance.
-const AVANT_PAIEMENT_MS = 10 * 60_000;
-const APRES_PAIEMENT_MS = 60_000;
-
 /**
- * Média de chaque vente sans photo_uuid, par la borne et l'heure : le média de la même borne dont la prise de vue
- * est la plus proche du paiement, dans la fenêtre [paiement − 10 min, paiement + 1 min]. Clé : id de la vente.
+ * Média de chaque vente sans aperçu par son photo_uuid : d'abord celui de sa séance retrouvée par le parcours (même borne,
+ * code de séance), sinon par la borne et l'heure (approximatif) : le média de la même borne dont la prise de vue est la
+ * plus proche du paiement, dans [paiement − 10 min, paiement + 1 min], hors séances déjà payées (même choix que la galerie
+ * et la fiche d'un média, lib/seancesVentes.ts). Clé : id de la vente.
  */
-export async function apercusParBorneEtHeure(ventes: { id: bigint; borneId: number; horodatage: Date }[]): Promise<Map<bigint, ApercuMedia>> {
+export async function apercusParBorneEtHeure(
+  ventes: { id: bigint; borneId: number; horodatage: Date; transactionIdModule?: string; pikcloudUuid?: string | null }[]
+): Promise<Map<bigint, ApercuMedia>> {
   const resultat = new Map<bigint, ApercuMedia>();
   if (!ventes.length) return resultat;
-  const instants = ventes.map((v) => v.horodatage.getTime());
+  // Séance retrouvée par le parcours : lien exact
+  const seanceDe = await photoUuidsDesVentes(
+    ventes.filter((v) => v.transactionIdModule).map((v) => ({ id: v.id, borneId: v.borneId, transactionIdModule: v.transactionIdModule!, pikcloudUuid: null }))
+  );
+  const parSeance = await apercusSeances([...seanceDe.values()]);
+  const restantes = ventes.filter((v) => {
+    const a = parSeance.get(seanceDe.get(v.id) ?? "");
+    if (a) resultat.set(v.id, a);
+    return !a;
+  });
+  if (!restantes.length) return resultat;
+  const instants = restantes.map((v) => v.horodatage.getTime());
+  const bornes = [...new Set(restantes.map((v) => v.borneId))];
+  const debut = new Date(Math.min(...instants) - AVANT_PAIEMENT_MS);
+  const fin = new Date(Math.max(...instants) + APRES_PAIEMENT_MS);
+  // Séances déjà payées par une vente reliée (photo_uuid ou parcours) : leurs médias ne sont pas à prendre
+  const reelles = await prisma.transaction.findMany({
+    where: { ...VENTE_REELLE, borneId: { in: bornes }, horodatage: { gte: new Date(debut.getTime() - APRES_PAIEMENT_MS), lte: new Date(fin.getTime() + AVANT_PAIEMENT_MS) } },
+    select: { id: true, borneId: true, transactionIdModule: true, pikcloudUuid: true },
+  });
+  const payees = [...new Set((await photoUuidsDesVentes(reelles)).values())];
   const medias = await prisma.media.findMany({
-    where: {
-      borneId: { in: [...new Set(ventes.map((v) => v.borneId))] },
-      mediaStatut: "TELECHARGE",
-      datePhoto: { gte: new Date(Math.min(...instants) - AVANT_PAIEMENT_MS), lte: new Date(Math.max(...instants) + APRES_PAIEMENT_MS) },
-    },
+    where: { borneId: { in: bornes }, datePhoto: { gte: debut, lte: fin }, OR: [{ photoUuid: null }, { photoUuid: { notIn: payees } }] },
     select: selection,
     orderBy: [{ datePhoto: "asc" }, { id: "asc" }],
   });
+  const choix = rapprocherParHeure(
+    restantes.map((v) => ({ cle: v.id, borneId: v.borneId, instant: v.horodatage.getTime() })),
+    medias.map((m) => ({ ...m, id: 0n, borneId: m.borneId!, instant: m.datePhoto!.getTime(), media: m })),
+    (actuel, autre) => meilleur(actuel.media, autre.media)
+  );
+  await Promise.all([...choix].map(async ([id, c]) => resultat.set(id, await versApercu(c.media, true))));
+  return resultat;
+}
+
+/**
+ * Pourquoi une vente n'a pas de photo (retour de Seb du 07/12 : « à cause de quoi ? ») : média de la séance reçu mais pas
+ * encore téléchargé, en erreur ou supprimé ; sinon borne qui n'a jamais envoyé de photo à la Régie (PikCloud), ou plus
+ * depuis un moment ; sinon photo de cette séance pas reçue. Clé : id de la vente.
+ */
+export async function raisonsSansPhoto(
+  ventes: { id: bigint; borneId: number; borneIdentifiant: string; horodatage: Date; transactionIdModule: string; pikcloudUuid: string | null }[]
+): Promise<Map<bigint, string>> {
+  const resultat = new Map<bigint, string>();
+  if (!ventes.length) return resultat;
+  const seanceDe = await photoUuidsDesVentes(ventes);
+  const uuids = [...new Set(seanceDe.values())];
+  const [medias, dernieres] = await Promise.all([
+    uuids.length
+      ? prisma.media.findMany({ where: { photoUuid: { in: uuids } }, select: { photoUuid: true, mediaStatut: true, vignetteChemin: true }, orderBy: { id: "asc" } })
+      : Promise.resolve([]),
+    prisma.media.groupBy({ by: ["borneIdentifiant"], where: { borneIdentifiant: { in: [...new Set(ventes.map((v) => v.borneIdentifiant))] } }, _max: { datePhoto: true } }),
+  ]);
+  const derniere = new Map(dernieres.map((d) => [d.borneIdentifiant, d._max.datePhoto]));
+  const JOUR = 86_400_000;
   for (const v of ventes) {
-    const paiement = v.horodatage.getTime();
-    let choisi: MediaCandidat | undefined;
-    let ecart = Infinity;
-    for (const m of medias) {
-      if (m.borneId !== v.borneId || !m.datePhoto) continue;
-      const delai = paiement - m.datePhoto.getTime(); // positif : prise de vue avant le paiement
-      if (delai < -APRES_PAIEMENT_MS || delai > AVANT_PAIEMENT_MS) continue;
-      const e = Math.abs(delai);
-      if (e < ecart || (e === ecart && meilleur(choisi, m))) {
-        choisi = m;
-        ecart = e;
-      }
+    const u = seanceDe.get(v.id);
+    const m = u ? medias.filter((x) => x.photoUuid === u) : [];
+    let raison: string;
+    if (m.some((x) => x.mediaStatut === "A_TELECHARGER" || x.mediaStatut === "ABSENT")) raison = "Photo annoncée par PikCloud, téléchargement en cours";
+    else if (m.some((x) => x.mediaStatut === "ERREUR")) raison = "Photo reçue mais pas téléchargeable (voir la page Imports)";
+    else if (m.some((x) => x.mediaStatut === "PURGE")) raison = "Photo supprimée (durée de conservation dépassée)";
+    else if (m.length) raison = "Photo reçue sans vignette";
+    else {
+      const d = derniere.get(v.borneIdentifiant);
+      if (!d) raison = `La borne ${v.borneIdentifiant} n'a jamais envoyé de photo à la Régie (PikCloud) : événement non relié à la Régie ?`;
+      else if (d.getTime() < v.horodatage.getTime() - JOUR)
+        raison = `La borne ${v.borneIdentifiant} n'envoie plus ses photos à la Régie depuis le ${d.toLocaleDateString("fr-FR", { timeZone: "Europe/Paris" })}`;
+      else raison = "Photo de cette séance pas (encore) reçue de PikCloud";
     }
-    if (choisi) resultat.set(v.id, await versApercu(choisi, true));
+    resultat.set(v.id, raison);
   }
   return resultat;
 }

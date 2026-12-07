@@ -124,15 +124,25 @@ function lireCanvas(canvas: string, zone: Roi) {
 
   /**
    * Boîte d'un objet dans le kit, avant rotation (la rotation se fait autour de son centre, comme
-   * `sessionCode`), quelle que soit l'origine de l'objet.
+   * `sessionCode`), quelle que soit l'origine de l'objet. C'est la boîte de son remplissage, là où fabric le
+   * dessine (pour un shoot : le trou du cadre).
+   *
+   * `left` / `top` désignent un point de la boîte de l'objet CONTOUR COMPRIS (fabric compte `strokeWidth` même sans
+   * couleur de contour) : le remplissage est centré dedans, donc décalé d'un demi-contour depuis ce point. Avant le
+   * 09/12/2026 le contour était ignoré : un shoot à contour de 8 px avait sa photo posée 4 px trop haut et trop à
+   * gauche, et le trou du cadre laissait voir le blanc de la page à droite et en bas (tirages QG et Le Klub).
    */
   const boite = (o: ObjetFabric) => {
     const l = (o.width ?? 0) * (o.scaleX ?? 1);
     const h = (o.height ?? 0) * (o.scaleY ?? 1);
     const a = ((o.angle ?? 0) * Math.PI) / 180;
+    // Contour : à l'échelle de l'objet, sauf `strokeUniform` (épaisseur constante)
+    const contour = Math.max(0, Number(o.strokeWidth) || 0);
+    const cx0 = o.strokeUniform ? contour : contour * Math.abs(o.scaleX ?? 1);
+    const cy0 = o.strokeUniform ? contour : contour * Math.abs(o.scaleY ?? 1);
     // Du point d'origine au centre, dans le repère de l'objet, puis tourné
-    const dx = l * (0.5 - (ORIGINES[o.originX] ?? 0));
-    const dy = h * (0.5 - (ORIGINES[o.originY] ?? 0));
+    const dx = (Math.abs(l) + cx0) * (0.5 - (ORIGINES[o.originX] ?? 0));
+    const dy = (Math.abs(h) + cy0) * (0.5 - (ORIGINES[o.originY] ?? 0));
     const cx = (o.left ?? 0) + dx * Math.cos(a) - dy * Math.sin(a);
     const cy = (o.top ?? 0) + dx * Math.sin(a) + dy * Math.cos(a);
     const w = Math.round(l * sx);
@@ -153,7 +163,7 @@ function lireCanvas(canvas: string, zone: Roi) {
  * dessinée du kit. Une zone a la photo de son `_shootIndex` ; les copies (`_shootCopie` : miniatures de
  * la carte souvenir) viennent après les zones principales et reprennent la photo de même numéro.
  */
-export function zonesDuCadre(canvas: string, zone: Roi): { holes: Trou[]; shoots: Pose[] } {
+export function zonesDuCadre(canvas: string, zone: Roi): ZonesPhoto {
   const lu = lireCanvas(canvas, zone);
   if (!lu) return { holes: [], shoots: [] };
   const zones = lu.objets
@@ -181,6 +191,82 @@ export function zonesDuCadre(canvas: string, zone: Roi): { holes: Trou[]; shoots
     holes.push({ shootId, x, y, width, height, ...(rotation ? { rotation } : {}) });
     shoots.push({ id: shootId, width: couchee ? height : width, height: couchee ? width : height });
   }
+  return { holes, shoots };
+}
+
+/** Zones photo d'un cadre : les trous et la prise de vue de chacun, dans le même ordre. */
+export interface ZonesPhoto {
+  holes: Trou[];
+  shoots: Pose[];
+}
+
+/** Écart cherché, en pixels, entre le trou calculé d'un shoot et le trou vraiment percé dans l'image du cadre. */
+const MARGE_CALAGE = 12;
+
+/**
+ * Cale chaque zone photo sur le trou réellement percé dans l'image du cadre (son canal alpha, aux dimensions de la
+ * zone dessinée). La borne pose la photo SOUS le cadre : si elle ne couvre pas tout le trou, le blanc de la page
+ * se voit (traits blancs des tirages du 08/12/2026). Le trou calculé depuis le JSON du studio peut s'écarter de
+ * celui de l'image de quelques pixels (contour, arrondis, origine de l'objet…) : l'image fait foi, puisque c'est
+ * elle que la borne imprime.
+ *
+ * Pour chaque trou, on part de son milieu et on avance vers chaque bord (jusqu'à MARGE_CALAGE au-delà de sa place
+ * calculée) tant que la rangée ou la colonne est transparente sur plus de la moitié de sa largeur ou de sa hauteur :
+ * ses quatre bords. Un bord qui s'écarterait d'autant que la marge
+ * n'est pas cru (cadre transparent autour du shoot, élément posé par-dessus, shoot penché, trou voisin) : il garde
+ * la valeur calculée. La prise de vue suit les dimensions du trou.
+ */
+export function calerSurLeRendu(zones: ZonesPhoto, alpha: Uint8Array, largeur: number, hauteur: number, zone: Roi): ZonesPhoto {
+  if (alpha.length < largeur * hauteur) return zones;
+  const M = MARGE_CALAGE;
+  // Tout pixel qui n'est pas opaque laisse voir ce qu'il y a dessous : bord adouci du trou, ombre du dessin… La
+  // photo doit aller jusque-là, sinon c'est le blanc de la page qui transparaît
+  const transparent = (x: number, y: number) => alpha[y * largeur + x] < 250;
+  const holes = zones.holes.map((t) => {
+    const x0 = t.x - zone.x;
+    const y0 = t.y - zone.y;
+    // Trou hors de la zone dessinée, ou trop petit pour être mesuré : gardé tel quel
+    if (x0 < 0 || y0 < 0 || x0 + t.width > largeur || y0 + t.height > hauteur || t.width <= 4 * M || t.height <= 4 * M) return t;
+    const gx = Math.max(0, x0 - M);
+    const dx = Math.min(largeur, x0 + t.width + M);
+    const gy = Math.max(0, y0 - M);
+    const dy = Math.min(hauteur, y0 + t.height + M);
+    // Rangées ouvertes : transparentes sur plus de la moitié de la largeur du trou (hors de ses coins)
+    const rangeeOuverte = (y: number) => {
+      let n = 0;
+      for (let x = x0 + M; x < x0 + t.width - M; x++) if (transparent(x, y)) n++;
+      return n > (t.width - 2 * M) / 2;
+    };
+    const colonneOuverte = (x: number) => {
+      let n = 0;
+      for (let y = y0 + M; y < y0 + t.height - M; y++) if (transparent(x, y)) n++;
+      return n > (t.height - 2 * M) / 2;
+    };
+    // Depuis le milieu du trou vers ses bords, tant que c'est ouvert : le trou d'un shoot voisin, à quelques pixels,
+    // n'est pas pris pour le sien
+    const milieuY = y0 + (t.height >> 1);
+    const milieuX = x0 + (t.width >> 1);
+    if (!rangeeOuverte(milieuY) || !colonneOuverte(milieuX)) return t;
+    let haut = milieuY;
+    while (haut > gy && rangeeOuverte(haut - 1)) haut--;
+    let bas = milieuY + 1;
+    while (bas < dy && rangeeOuverte(bas)) bas++;
+    let gauche = milieuX;
+    while (gauche > gx && colonneOuverte(gauche - 1)) gauche--;
+    let droite = milieuX + 1;
+    while (droite < dx && colonneOuverte(droite)) droite++;
+    const bord = (mesure: number, calcule: number) => (Math.abs(mesure - calcule) < M ? mesure : calcule);
+    const g = bord(gauche, x0);
+    const h = bord(haut, y0);
+    const d = bord(droite, x0 + t.width);
+    const b = bord(bas, y0 + t.height);
+    if (d - g < 1 || b - h < 1) return t;
+    return { ...t, x: zone.x + g, y: zone.y + h, width: d - g, height: b - h };
+  });
+  const shoots = holes.map((t) => {
+    const couchee = t.rotation === 90 || t.rotation === 270;
+    return { id: t.shootId, width: couchee ? t.height : t.width, height: couchee ? t.width : t.height };
+  });
   return { holes, shoots };
 }
 
@@ -233,9 +319,10 @@ export function zonesBorneDuCadre(canvas: string, zone: Roi) {
  * La composition du kit, avec les zones du cadre à la place de celles de la zone dessinée : zones photo,
  * QR, code de séance, textes dynamiques. Ce qui est hors de la zone dessinée garde la valeur du kit ; une
  * zone du kit recouverte par le dessin disparaît si le cadre n'en pose pas (un QR, un code…).
+ * `zonesPhoto` : les zones photo déjà calées sur l'image du cadre (calage.ts) ; à défaut, celles du JSON.
  */
-export function compositionAvecCadre<T extends CompositionKit>(kit: T, canvas: string, zone: Roi = kit.previewROI): T {
-  const cadre = zonesDuCadre(canvas, zone);
+export function compositionAvecCadre<T extends CompositionKit>(kit: T, canvas: string, zone: Roi = kit.previewROI, zonesPhoto?: ZonesPhoto): T {
+  const cadre = zonesPhoto ?? zonesDuCadre(canvas, zone);
   // Cadre sans zone lisible : on garde le kit plutôt que de livrer une composition sans photo
   if (!cadre.holes.length) return kit;
   const borneCadre = zonesBorneDuCadre(canvas, zone);

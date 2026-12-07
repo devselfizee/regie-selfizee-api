@@ -91,11 +91,12 @@ export const corpsNouveauCompte = z.object({
   email: z.email().transform((e) => e.toLowerCase()),
   prenom: z.string().trim().min(1).max(100),
   nom: z.string().trim().min(1).max(100),
-  profilId: z.number().int().positive(),
+  // Accès cochés : un profil de l'Admin Panel par case (stats, configuration, commissions, photos, admin…)
+  profilIds: z.array(z.number().int().positive()).min(1, "Cochez au moins un accès.").max(20).transform((l) => [...new Set(l)]),
   lieuIds: z.array(z.number().int().positive()).max(1000).default([]),
 });
 export const corpsModifCompte = z.object({
-  profilId: z.number().int().positive().optional(),
+  profilIds: z.array(z.number().int().positive()).min(1, "Cochez au moins un accès.").max(20).transform((l) => [...new Set(l)]).optional(),
   lieuIds: z.array(z.number().int().positive()).max(1000).optional(),
   isActive: z.boolean().optional(),
 });
@@ -109,7 +110,7 @@ entreprisesRouter.post(
   })
 );
 
-// PATCH /api/entreprises/:id/comptes/:compteId — profil, lieux, activation
+// PATCH /api/entreprises/:id/comptes/:compteId — accès (profils), lieux, activation
 entreprisesRouter.patch(
   "/:id/comptes/:compteId",
   asynchrone<UtilisateurRequest>(async (req, res) => {

@@ -2,7 +2,7 @@ import { DOSSIER_ILLUSTRATIONS } from "./illustrations.js";
 import { readFileSync } from "node:fs";
 import type { Composition, Gabarit, Reglages } from "./reglages.js";
 import { ecrireJeton } from "../souvenir/jeton.js";
-import { compositionAvecCadre, zoneDessinee, type CompositionKit } from "./composition.js";
+import { compositionAvecCadre, zoneDessinee, type CompositionKit, type ZonesPhoto } from "./composition.js";
 
 // Génère le config.json chargé par la borne pour un lieu en régie (CDC page souvenir § 13.4).
 // La partie commune (filtre, pages, langues, gabarits du kit) vient de l'export étalon FJT5 ;
@@ -48,7 +48,7 @@ export interface EntreeGeneration {
   horaires: HoraireOuverture[];
   maintenant: Date;
   /** Cadres dessinés au studio (JSON Fabric), un au plus par composition. */
-  cadres?: { compositionId: string; canvas: string; formatId?: string | null }[];
+  cadres?: { compositionId: string; canvas: string; formatId?: string | null; zonesPhoto?: ZonesPhoto }[];
   /** Nom d'un événement ponctuel (« Halloween ») : ajouté au nom affiché par la borne */
   nomEvenement?: string | null;
 }
@@ -90,6 +90,19 @@ export function horodatageParis(d: Date): string {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }
 
+/** Photos d'illustration choisies sur la fiche → réglages de la borne (thème nightlife). */
+function illustrationsBorne(l: Reglages["lieu"]) {
+  return {
+    illustrationSet: l.illustrations === "chic" ? "chic" : l.illustrations === "camera" ? "none" : "festif",
+    ...(l.illustrations === "aucune" ? { previewFillHoles: false } : {}),
+    ...(l.illustrationsAccueil === "photos" || l.illustrationsAccueil === "serie" || l.illustrationsAccueil === "client"
+      ? { welcomeIllustrationSet: DOSSIER_ILLUSTRATIONS.accueil }
+      : l.illustrationsAccueil === "festif" || l.illustrationsAccueil === "chic"
+        ? { welcomeIllustrationSet: l.illustrationsAccueil }
+        : {}),
+  };
+}
+
 export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, maintenant, cadres = [], nomEvenement }: EntreeGeneration) {
   const m = lireModele();
   const compositions = compositionsDeLEvenement(r, m);
@@ -111,6 +124,8 @@ export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, 
     userSettings: {
       // Fixés par le mode régie (CDC § 13.1), sans question à l'exploitant
       uiKit: r.theme,
+      // Mode cabine (équipe borne, 03/12/2026) : en dur le temps que la borne finisse son gabarit
+      ...(r.theme === "cabine" ? { cabineTitle: "CABINE PHOTO", cabineKeys: ["1", "2", "3", "4"], cabineShowKeys: false, mirrorScreen: true } : {}),
       welcomeShowPrice: false,
       reprintEnabled: true,
       mirrorView: true,
@@ -164,14 +179,9 @@ export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, 
       // Le lieu (écran 1)
       phrasesTone: l.ton,
       // Illustrations (mémo du 05/11) : les photos de l'événement sont dans le zip (dossier lu en premier),
-      // la série du logiciel sert de repli ; « none » = la caméra en direct ; cases unies sans illustration
-      illustrationSet: l.illustrations === "chic" ? "chic" : l.illustrations === "camera" ? "none" : "festif",
-      ...(l.illustrations === "aucune" ? { previewFillHoles: false } : {}),
-      ...(l.illustrationsAccueil === "photos" || l.illustrationsAccueil === "serie" || l.illustrationsAccueil === "client"
-        ? { welcomeIllustrationSet: DOSSIER_ILLUSTRATIONS.accueil }
-        : l.illustrationsAccueil === "festif" || l.illustrationsAccueil === "chic"
-          ? { welcomeIllustrationSet: l.illustrationsAccueil }
-          : {}),
+      // la série du logiciel sert de repli ; « none » = la caméra en direct ; cases unies sans illustration.
+      // En mode cabine : la série chic, en dur comme le reste de la cabine (pas de photos dans le zip)
+      ...(r.theme === "cabine" ? { illustrationSet: "chic" } : illustrationsBorne(l)),
       assistanceOwner: l.assistance.proprietaire,
       ...(l.assistance.telephone ? { assistancePhone: l.assistance.telephone } : {}),
       ...(l.assistance.email ? { assistanceEmail: l.assistance.email } : {}),
@@ -187,7 +197,7 @@ export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, 
     },
     compositions: compositions.map(({ composition, fichiers }) => {
       const cadre = cadres.find((c) => c.compositionId === composition.id);
-      return cadre ? compositionAvecCadre(fichiers, cadre.canvas, zoneDessinee(fichiers, cadre.formatId)) : fichiers;
+      return cadre ? compositionAvecCadre(fichiers, cadre.canvas, zoneDessinee(fichiers, cadre.formatId), cadre.zonesPhoto) : fichiers;
     }),
     pages: m.pages,
     languages: m.languages,

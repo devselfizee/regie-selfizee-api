@@ -149,6 +149,8 @@ describe("config.json et zip", () => {
     expect(await resume(avec("client", "client"))).toEqual(["cadres:portrait", "accueil:portrait"]);
     expect(reglagesBorne(avec("client", "client"))).toMatchObject({ illustrationSet: "festif", welcomeIllustrationSet: "illustrations-accueil" });
     base.client = [];
+    // Mode cabine : la série chic en dur, rien dans le zip
+    expect(await resume({ ...avec("photos", "photos"), theme: "cabine" })).toEqual([]);
   });
 
   it("zip : les images retenues, rangées par série et par forme", async () => {

@@ -53,6 +53,11 @@ export interface Bilan {
 // ─── Liens des mails ───
 
 const SELFIZEE = { instagram: "https://www.instagram.com/selfizee/", tiktok: "https://www.tiktok.com/@selfizee" };
+/**
+ * Page Facebook du mail de livraison : celle de Selfizee pour l'instant (retour du 04/12 : TikTok retiré du mail,
+ * Facebook à la place), la fiche du lieu n'a pas de champ Facebook. TikTok reste suivi pour les mails déjà partis.
+ */
+export const FACEBOOK_SELFIZEE = "https://www.facebook.com/selfizee";
 
 /** Compte Instagram / TikTok saisi dans la Régie (« @lieu » ou une adresse) → lien ; le compte Selfizee à défaut. */
 export function compteReseau(reseau: "instagram" | "tiktok", valeur: string | null | undefined): string {
@@ -63,7 +68,7 @@ export function compteReseau(reseau: "instagram" | "tiktok", valeur: string | nu
   return reseau === "instagram" ? `https://www.instagram.com/${nom}/` : `https://www.tiktok.com/@${nom}`;
 }
 
-export type CibleSuivie = "avis" | "instagram" | "tiktok";
+export type CibleSuivie = "avis" | "instagram" | "tiktok" | "facebook";
 
 /** Lien suivi d'un mail (/souvenir/v1/r/…, CDC § 4.8) ; le lien direct si l'adresse publique de l'API est inconnue. */
 function lienSuivi(cible: CibleSuivie, inscriptionId: string, direct: string): string {
@@ -124,7 +129,6 @@ export async function preparerLivraison(i: SouvenirInscription): Promise<Prepara
   const date = new Date(s.prisLe!);
   const pj = await piecesJointes(i, s.evenement.lieu, date);
   const photo = s.visuels.find((v) => v.type === "photo");
-  const prix = s.evenement.tarifs.paliers.map((p) => p.unitPrice).filter((p) => p > 0);
   const l = s.evenement.liens;
   const mail = mailLivraison({
     lieu: s.evenement.lieu,
@@ -132,11 +136,10 @@ export async function preparerLivraison(i: SouvenirInscription): Promise<Prepara
     date,
     page: lienPageSouvenir(i.codeEvent, i.photoUuid),
     ...(s.codeSeance ? { codeSeance: s.codeSeance } : {}),
-    ...(prix.length ? { prixMin: Math.min(...prix) } : {}),
     ...(base && photo ? { apercu: `${photo.url}&l=500` } : {}),
     ...(l.avisGoogle ? { avis: lienSuivi("avis", i.id, l.avisGoogle) } : {}),
     instagram: lienSuivi("instagram", i.id, compteReseau("instagram", l.instagram)),
-    tiktok: lienSuivi("tiktok", i.id, compteReseau("tiktok", l.tiktok)),
+    facebook: lienSuivi("facebook", i.id, FACEBOOK_SELFIZEE),
     hashtag: l.hashtag?.trim() || "@selfizee",
     avecGif: pj.some((p) => p.type === "image/gif"),
     pied: pied(raisonSeance(s.evenement.lieu, s.evenement.ville, date), i.id),

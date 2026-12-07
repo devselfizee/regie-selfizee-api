@@ -1,7 +1,8 @@
 // Comptes clients de la Régie dans le realm Keycloak « regie » (option 2 du 20/11/2026), par l'API admin de Keycloak
 // et le compte de service KEYCLOAK_REGIE_ADMIN_CLIENT_ID. La Régie crée le compte, envoie l'invitation (le client
-// choisit son mot de passe et confirme son e-mail), l'active ou le désactive. Elle ne modifie jamais son identité
-// après la création : le client la tient lui-même dans son compte Keycloak.
+// choisit son mot de passe et confirme son e-mail), l'active ou le désactive. Le client change son prénom et son nom
+// dans la page « Mon compte » de la Régie (07/12/2026) : la Régie les écrit ici, sinon la connexion suivante remettrait
+// les anciens. L'e-mail (identifiant de connexion) et le mot de passe restent l'affaire de Keycloak.
 
 import { HttpError } from "./http.js";
 import { jetonService, serviceComptesRegie } from "./keycloakService.js";
@@ -10,7 +11,13 @@ const KEYCLOAK_URL = () => (process.env.KEYCLOAK_URL || "").trim().replace(/\/+$
 const REALM = () => (process.env.KEYCLOAK_REGIE_REALM || "").trim();
 // Client public du front dans le realm « regie » : le lien de l'invitation ramène sur la Régie
 const CLIENT_FRONT = () => (process.env.KEYCLOAK_REGIE_FRONT_CLIENT_ID || "regie-selfizee").trim();
-const APP_URL = () => (process.env.APP_URL ?? "").trim().replace(/\/+$/, "");
+// Adresse réservée aux clients (02/12/2026, ex. https://regie-client.orkessidev.com) : le lien de l'invitation y ramène
+const APP_URL_CLIENTS = () => (process.env.APP_URL_CLIENTS ?? "").trim().replace(/\/+$/, "");
+
+/** Retour après l'invitation : l'adresse des clients (seule adresse où un client peut se connecter depuis le 07/12/2026) */
+export function retourInvitation(): string | null {
+  return APP_URL_CLIENTS() ? `${APP_URL_CLIENTS()}/` : null;
+}
 const ACTIONS = ["UPDATE_PASSWORD", "VERIFY_EMAIL"];
 // Validité du lien d'invitation : 7 jours
 const DUREE_INVITATION_S = 7 * 86_400;
@@ -60,9 +67,19 @@ export async function creerCompte(c: { email: string; prenom: string; nom: strin
 
 /** Envoie (ou renvoie) l'e-mail d'invitation : choix du mot de passe et confirmation de l'adresse */
 export async function envoyerInvitation(keycloakId: string): Promise<void> {
-  const q = new URLSearchParams({ client_id: CLIENT_FRONT(), lifespan: String(DUREE_INVITATION_S), ...(APP_URL() ? { redirect_uri: `${APP_URL()}/?compte=client` } : {}) });
+  const q = new URLSearchParams({ client_id: CLIENT_FRONT(), lifespan: String(DUREE_INVITATION_S), ...(retourInvitation() ? { redirect_uri: retourInvitation()! } : {}) });
   const r = await appel(`/users/${encodeURIComponent(keycloakId)}/execute-actions-email?${q}`, { method: "PUT", body: JSON.stringify(ACTIONS) });
   if (!r.ok) await echec(r, "envoi de l'invitation");
+}
+
+/** Prénom et nom du compte (page « Mon compte » du client). Lecture puis réécriture complète : une écriture partielle
+ * peut effacer les autres champs avec le profil utilisateur déclaratif de Keycloak. */
+export async function modifierIdentite(keycloakId: string, c: { prenom: string; nom: string }): Promise<void> {
+  const lu = await appel(`/users/${encodeURIComponent(keycloakId)}`);
+  if (!lu.ok) await echec(lu, "lecture du compte");
+  const compte = (await lu.json()) as Record<string, unknown>;
+  const r = await appel(`/users/${encodeURIComponent(keycloakId)}`, { method: "PUT", body: JSON.stringify({ ...compte, firstName: c.prenom, lastName: c.nom }) });
+  if (!r.ok) await echec(r, "modification du nom");
 }
 
 /** Active ou désactive le compte (la connexion est refusée par Keycloak lui-même) */

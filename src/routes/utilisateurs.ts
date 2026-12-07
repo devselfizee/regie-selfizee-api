@@ -7,6 +7,7 @@ import { requirePerm, libellesProfils, clesAccordees, diagnosticAcces } from "..
 import { utilisateurSuperAdmin } from "../lib/superAdmin.js";
 import { estCompteRegie } from "../middleware/auth.js";
 import { creerCompteClient } from "../comptes/comptesRegie.js";
+import { modifierIdentite } from "../lib/keycloakRegie.js";
 
 export const utilisateursRouter = Router();
 
@@ -30,6 +31,22 @@ utilisateursRouter.get(
       superAdmin: utilisateurSuperAdmin(u),
       ...(regie ? { entreprise, droits: await clesAccordees(req), diagnostic: await diagnosticAcces(req) } : {}),
     });
+  })
+);
+
+// PATCH /api/utilisateurs/moi — page « Mon compte » d'un client (retour de Seb du 05/12) : son prénom et son nom,
+// écrits dans Keycloak (realm « regie », que la Régie gère) puis ici. Jamais pour un salarié : son identité vient du Hub.
+const corpsMoi = z.object({ prenom: z.string().trim().min(1, "Le prénom est obligatoire.").max(80), nom: z.string().trim().min(1, "Le nom est obligatoire.").max(80) });
+utilisateursRouter.patch(
+  "/moi",
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    if (!estCompteRegie(req)) throw new HttpError(403, "IDENTITE_HUB", "Votre nom se change dans votre fiche du Hub Konitys.");
+    const d = corpsMoi.parse(req.body);
+    const u = await prisma.user.findUnique({ where: { id: req.utilisateur!.id }, select: { keycloakSub: true } });
+    if (!u?.keycloakSub) throw new HttpError(409, "COMPTE_NON_RELIE", "Compte pas encore relié à Keycloak : reconnectez-vous puis réessayez.");
+    await modifierIdentite(u.keycloakSub, d);
+    const maj = await prisma.user.update({ where: { id: req.utilisateur!.id }, data: { prenom: d.prenom, nom: d.nom }, select: { prenom: true, nom: true } });
+    res.json(maj);
   })
 );
 
@@ -131,7 +148,7 @@ utilisateursRouter.post(
   requirePerm("entreprises.manage"),
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const id = Number(req.params.id);
-    const d = z.object({ entrepriseId: z.number().int().positive(), profilId: z.number().int().positive() }).parse(req.body);
+    const d = z.object({ entrepriseId: z.number().int().positive(), profilIds: z.array(z.number().int().positive()).min(1).max(20) }).parse(req.body);
     const ancien = await prisma.user.findFirst({
       where: { id, compte: "KONITYS" },
       select: { id: true, email: true, nom: true, prenom: true, accesLieux: { select: { lieu: { select: { id: true, enseigne: true, entrepriseId: true } } } } },
@@ -144,7 +161,7 @@ utilisateursRouter.post(
     await prisma.lieu.updateMany({ where: { id: { in: lieux.map((l) => l.id) }, entrepriseId: null }, data: { entrepriseId: d.entrepriseId } });
     // Le nom tient lieu d'e-mail tant que la personne ne s'est jamais connectée : on ne le recopie pas
     const nom = ancien.nom && ancien.nom !== ancien.email ? ancien.nom : ancien.email.split("@")[0];
-    const compteId = await creerCompteClient(d.entrepriseId, { email: ancien.email, prenom: ancien.prenom || "-", nom, profilId: d.profilId, lieuIds: lieux.map((l) => l.id) });
+    const compteId = await creerCompteClient(d.entrepriseId, { email: ancien.email, prenom: ancien.prenom || "-", nom, profilIds: d.profilIds, lieuIds: lieux.map((l) => l.id) });
     await prisma.user.update({ where: { id }, data: { isActive: false } });
     res.status(201).json({ id: compteId });
   })

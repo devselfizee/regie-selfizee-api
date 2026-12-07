@@ -337,6 +337,32 @@ describe("fiche lieu : entonnoir et contacts opt-in lieu", () => {
     expect(csv.text).not.toContain("non@exemple.fr");
     expect(b.audit[0]).toMatchObject({ action: "EXPORT_CONTACTS_SOUVENIR", entiteId: "7" });
   });
+
+  it("chaque contact dit ses deux opt-ins ; les opt-in Selfizee seuls, seulement avec le droit Selfizee (retour du 04/12)", async () => {
+    photoArrivee();
+    await srv.post(`/seances/${TOKEN}/inscriptions`, corps("lieu@exemple.fr", { optinLieu: true })).expect(201);
+    await srv.post(`/seances/${TOKEN}/inscriptions`, { ...corps("selfizee@exemple.fr"), optinSelfizee: true }).expect(201);
+    await srv.post(`/seances/${TOKEN}/inscriptions`, corps("rien@exemple.fr")).expect(201);
+    // Admin (aucun droit simulé) : les deux listes, avec les deux cases
+    const admin = await request(app).get("/api/lieux/7/souvenir/contacts").expect(200);
+    expect(admin.body.avecSelfizee).toBe(true);
+    const parEmail = Object.fromEntries(admin.body.contacts.map((c: { email: string }) => [c.email, c]));
+    expect(Object.keys(parEmail).sort()).toEqual(["lieu@exemple.fr", "selfizee@exemple.fr"]);
+    expect(parEmail["lieu@exemple.fr"]).toMatchObject({ optinLieu: true, optinSelfizee: false, texteAccepte: TEXTES[1] });
+    expect(parEmail["selfizee@exemple.fr"]).toMatchObject({ optinLieu: false, optinSelfizee: true, texteAccepte: "" });
+    const csv = await request(app).get("/api/lieux/7/souvenir/contacts.csv").expect(200);
+    expect(csv.text).toContain("Opt-in Selfizee");
+    expect(csv.text).toContain("selfizee@exemple.fr");
+    // Sans le droit Selfizee (le lieu) : les opt-in lieu seulement, sans la case Selfizee
+    const droits = "souvenir.contacts_view,lieux.view_any";
+    const lieu = await request(app).get("/api/lieux/7/souvenir/contacts").set("X-Dev-Droits", droits).expect(200);
+    expect(lieu.body.avecSelfizee).toBe(false);
+    expect(lieu.body.contacts.map((c: { email: string }) => c.email)).toEqual(["lieu@exemple.fr"]);
+    expect(lieu.body.contacts[0]).not.toHaveProperty("optinSelfizee");
+    const csvLieu = await request(app).get("/api/lieux/7/souvenir/contacts.csv").set("X-Dev-Droits", droits).expect(200);
+    expect(csvLieu.text).not.toContain("selfizee@exemple.fr");
+    expect(csvLieu.text).not.toContain("Opt-in Selfizee");
+  });
 });
 
 describe("mails de la page souvenir (Mailjet simulé)", () => {
@@ -367,13 +393,13 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
     await envoyerEnAttente();
     expect(b.envois).toHaveLength(1);
     const m = b.envois[0];
-    expect(m).toMatchObject({ a: "lou@exemple.fr", sujet: "Tes photos de La Ruche sont là" });
+    expect(m).toMatchObject({ a: "lou@exemple.fr", sujet: "Ta photo de La Ruche est là" });
     expect(m.options).toMatchObject({ expediteur: { email: "photos@selfizee.fr" }, idSuivi: `souvenir-l-${b.livraisons[0].id}` });
     expect(m.pj.map((p) => p.nom)).toEqual(["selfizee-la-ruche-2026-10-19.jpg", "anim.gif"]);
     expect(m.html).toContain("Ta photo et ton GIF sont en pièces jointes.");
     expect(m.html).toContain(`/p/${TOKEN}"`); // même lien que le QR imprimé (SOUVENIR_QR_BASE_URL)
     expect(m.html).toContain("K7PX2M");
-    expect(m.html).toContain("Dès 3,50");
+    expect(m.html).not.toContain("Dès"); // pas de prix dans le bloc de réimpression (retour du 04/12)
     expect(m.html).toContain("Je laisse mon avis");
     expect(m.html).toContain("https://api.test/souvenir/v1/fichiers/u?exp=1&amp;sig=s&amp;l=500");
     expect(m.html).toContain("https://souvenir.test/forget/");
@@ -425,10 +451,10 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
     const a = await srv.post(`/seances/${TOKEN}/inscriptions`, corps("lou@exemple.fr")).expect(201);
     const carte = (await srv.post(`/seances/${TOKEN}/inscriptions/${a.body.id}/carte`).expect(200)).body;
     await envoyerEnAttente();
-    expect(b.envois.map((e) => e.sujet)).toEqual(["Tes photos de La Ruche sont là"]);
+    expect(b.envois.map((e) => e.sujet)).toEqual(["Ta photo de La Ruche est là"]);
     await srv.post(`/seances/${TOKEN}/inscriptions/${a.body.id}/revelation`).expect(204);
     await envoyerEnAttente();
-    expect(b.envois.map((e) => e.sujet)).toEqual(["Tes photos de La Ruche sont là", "Gagné : -30 % sur ta prochaine photo"]);
+    expect(b.envois.map((e) => e.sujet)).toEqual(["Ta photo de La Ruche est là", "Gagné : -30 % sur ta prochaine photo"]);
     expect(b.envois[1].html).toContain(carte.code);
     expect(b.envois[1].html).toContain("https://souvenir.test/illustrations/illus-1.jpg");
     expect(b.cartes[0].mailEnvoyeLe).toBeInstanceOf(Date);
@@ -448,7 +474,7 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
     photoArrivee();
     expect(await rattraperLivraisons()).toBe(1);
     await envoyerEnAttente();
-    expect(b.envois.map((e) => e.sujet)).toEqual(["On n'a pas retrouvé ta photo", "Tes photos de La Ruche sont là"]);
+    expect(b.envois.map((e) => e.sujet)).toEqual(["On n'a pas retrouvé ta photo", "Ta photo de La Ruche est là"]);
   });
 
   it("mail 3 : le lien « Toutes tes photos » part seulement vers une adresse livrée", async () => {
@@ -489,7 +515,7 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
 
   it("gabarit : sans code de séance ni lien d'avis, ni bloc de réimpression ni bloc avis ; tout est échappé", () => {
     const m = mailLivraison({
-      lieu: "<b>Bar</b>", ville: "", date: new Date("2026-10-19T21:42:00Z"), page: "https://p.test/p/X", instagram: "https://i.test", tiktok: "https://t.test",
+      lieu: "<b>Bar</b>", ville: "", date: new Date("2026-10-19T21:42:00Z"), page: "https://p.test/p/X", instagram: "https://i.test", facebook: "https://f.test",
       hashtag: "@selfizee", avecGif: false, pied: { logo: "https://p.test/selfizee.png", viePrivee: "https://p.test/vie-privee", raison: "r" },
     });
     expect(m.html).not.toContain("Réimprime ta photo");
@@ -498,5 +524,20 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
     expect(m.html).toContain("&lt;b&gt;Bar&lt;/b&gt;");
     expect(m.html).toContain("Ta photo est en pièce jointe.");
     expect(m.texte).toContain("https://p.test/p/X");
+  });
+
+  it("livraison (retours du 04/12) : au singulier, Facebook à la place de TikTok, l'aperçu ouvre la page souvenir", () => {
+    const m = mailLivraison({
+      lieu: "Bar", ville: "", date: new Date("2026-10-19T21:42:00Z"), page: "https://p.test/p/X", apercu: "https://api.test/f/1?l=500",
+      instagram: "https://i.test", facebook: "https://f.test", hashtag: "@selfizee", avecGif: false,
+      pied: { logo: "https://p.test/selfizee.png", viePrivee: "https://p.test/vie-privee", raison: "r" },
+    });
+    expect(m.sujet).toBe("Ta photo de Bar est là");
+    expect(m.html).toContain("Ta photo<br>est là.");
+    expect(m.html).not.toMatch(/tes photos/i);
+    expect(m.html).toContain('<a href="https://f.test"');
+    expect(m.html).not.toContain("TikTok");
+    expect(m.texte).not.toContain("TikTok");
+    expect(m.html).toMatch(/<a href="https:\/\/p\.test\/p\/X"[^>]*><img src="https:\/\/api\.test\/f\/1\?l=500"/);
   });
 });
