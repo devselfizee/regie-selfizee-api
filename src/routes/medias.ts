@@ -10,6 +10,7 @@ import { FUSEAU_METIER } from "../lib/temps.js";
 import { declencherTelechargement } from "../synchro-pikcloud/telechargement.js";
 import { lienPageSouvenir } from "../config-evenement/generation.js";
 import { estUuid } from "../synchro-pikcloud/json-seance.js";
+import { photosCreneauBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import {
   APRES_PAIEMENT_MS,
@@ -266,7 +267,7 @@ mediasLieuRouter.get(
     const lieuId = lieuParam(req);
     await verifierAccesLieu(req.utilisateur, lieuId);
     const where = { lieuId, test: false };
-    const [total, derniere, parEvenement, parType, evenements, enAttente, enErreur] = await Promise.all([
+    const [total, derniere, parEvenement, parType, evenements, enAttente, enErreur, booth] = await Promise.all([
       prisma.media.count({ where }),
       prisma.media.aggregate({ where, _max: { datePhoto: true } }),
       prisma.media.groupBy({ by: ["codeEvent", "configEvenementId"], where, _count: { _all: true } }),
@@ -275,6 +276,12 @@ mediasLieuRouter.get(
       // Fichiers pas encore copiés (le worker repasse chaque minute) et fichiers abandonnés (relance manuelle ou renvoi PikCloud)
       prisma.media.count({ where: { lieuId, OR: [{ mediaStatut: "A_TELECHARGER" }, { dataStatut: "A_TELECHARGER" }] } }),
       prisma.media.count({ where: { lieuId, OR: [{ mediaStatut: "ERREUR" }, { dataStatut: "ERREUR" }] } }),
+      // Créneaux booth du lieu : leurs photos restent chez Booth, la galerie les lit là-bas (docs/photos-booth-dans-regie.md)
+      prisma.evenementBooth.findMany({
+        where: { lieuId },
+        select: { id: true, code: true, nom: true, parDefaut: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true },
+        orderBy: [{ parDefaut: "desc" }, { dateDebut: "desc" }, { id: "desc" }],
+      }),
     ]);
     const comptes = new Map(parEvenement.map((g) => [g.codeEvent, g._count._all]));
     res.json({
@@ -285,7 +292,30 @@ mediasLieuRouter.get(
       // Tous les événements du lieu, même sans média : le sélecteur de la galerie les liste tous
       parEvenement: evenements.map((e) => ({ ...e, total: comptes.get(e.code) ?? 0 })),
       parType: parType.map((g) => ({ type: g.typeMedia, total: g._count._all })),
+      booth: booth.map((b) => ({ ...b, dateDebut: b.dateDebut.toISOString().slice(0, 10), dateFin: b.dateFin.toISOString().slice(0, 10) })),
     });
+  })
+);
+
+// GET /api/lieux/:id/medias/booth/:bid?du=&au=&page= — photos d'un créneau booth du lieu, lues chez Booth (rien n'est
+// copié) : bornes du lieu sur la période du créneau, vignettes et photos aux adresses publiques de Booth
+mediasLieuRouter.get(
+  "/:id/medias/booth/:bid",
+  voitMedias,
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const lieuId = lieuParam(req);
+    await verifierAccesLieu(req.utilisateur, lieuId);
+    const bid = Number(req.params.bid);
+    const jourFacultatif = z.union([z.iso.date(), z.literal("")]).optional().transform((v) => v || undefined);
+    const f = z.object({ du: jourFacultatif, au: jourFacultatif, page: z.coerce.number().int().min(1).max(10_000).default(1) }).parse(req.query);
+    const creneau = Number.isInteger(bid)
+      ? await prisma.evenementBooth.findFirst({
+          where: { id: bid, lieuId },
+          select: { code: true, nom: true, parDefaut: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true },
+        })
+      : null;
+    if (!creneau) throw new HttpError(404, "INTROUVABLE");
+    res.json(await photosCreneauBooth(lieuId, creneau, f));
   })
 );
 

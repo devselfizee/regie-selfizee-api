@@ -1,0 +1,283 @@
+# Photos des événements booth dans la Régie
+
+> Version 3 du 07/12/2026. La Régie **affiche** les photos que Booth garde. Elle ne les recopie pas et ne change pas
+> leur chemin : la borne, PikCloud et le contrat des bornes restent tels quels.
+>
+> **État :**
+> - **Booth :** codé et testé en local le 07/12, pas encore en prod (fiche de mise en prod n° 14). Ce qu'il expose
+>   vraiment est décrit en 3.7.
+> - **Régie :** codée (section 4), pas encore poussée.
+
+## 1. Le problème
+
+- Un événement booth programmé sur un lieu tourne sur une borne de la Régie. Ce peut être un créneau, un événement
+  sur mesure ou l'événement booth par défaut du lieu, par exemple LIBM « Church défaut » sur CHURCH.
+- Ses photos partent chez Booth. PikCloud les aiguille d'après la clé `platform` du JSON de séance, et le contrat des
+  bornes (`mise-a-jour-evenements-bornes.md`) dit que les médias d'un événement booth restent chez booth.
+- Ses ventes, elles, arrivent dans la Régie. Le parcours de la séance donne le code de l'événement
+  (`parcours.evenement`) et le `photo_uuid` (`parcours.photo_uuid`) ; la vente le porte parfois aussi
+  (`transactions.pikcloud_uuid`).
+- Résultat :
+  - dans la Régie, la vente n'a ni photo ni aperçu (« La borne C95 n'a jamais envoyé de photo à la Régie ») ;
+  - la galerie du lieu ne montre rien pour ces créneaux.
+
+## 2. Décision
+
+- L'événement reste un événement booth. Booth garde les photos et continue de gérer le QR, sa page et ses mails.
+- La Régie affiche les photos de Booth et ne stocke rien.
+- **Aperçu d'une vente :** une simple adresse publique de Booth, construite à partir du code et du `photo_uuid`. Le
+  navigateur la charge directement : aucun appel de serveur à serveur, aucun secret.
+- **Galerie d'un créneau booth :** une route Booth protégée par un secret, car elle liste toutes les photos d'un code.
+
+## 3. Modifications côté Booth (`selfizee-booth-next/selfizee-booth-backend`)
+
+Ces modifications partent de la branche `sprint39`, dont le dernier commit date du 01/12/2026.
+
+### 3.1 `photo_uuid` toujours enregistré : déjà fait
+
+Depuis le 21/04/2026 (commit `671c2fc`), `saveInfoContact` garde le `photo_uuid` de la borne pour chaque photo, payée
+ou non (`NextCloudHooksController.php`, vers la ligne 2890). Il n'y a rien à faire.
+
+### 3.2 Index sur `photos.uuid`
+
+Aucune migration n'indexe cette colonne. Or les pages publiques `/p/…` et `/p-status/…` cherchent déjà par uuid, et
+la vignette (3.3) le fera à chaque ligne de la liste des ventes.
+
+```php
+class AddIndexUuidOnPhotos extends AbstractMigration
+{
+    public function change()
+    {
+        $this->table('photos')->addIndex(['uuid'])->update();
+    }
+}
+```
+
+### 3.3 Vignette publique par code et uuid (aperçus des ventes)
+
+`GET /p-vignette/{code_event}/{photo_uuid}` répond :
+- **302** vers la vignette de la photo : `url_thumb_bo`, ou `url_miniature_video` pour une vidéo ;
+- **404** si la photo est absente ou supprimée.
+
+**Accès :** public, comme `/p/{code_event}/{photo_uuid}`, qui montre déjà cette photo à qui a le lien. Le
+`photo_uuid` ne se devine pas.
+
+Il suffit de copier ce que fait déjà `statusByUuid` :
+- **Route**, à côté de `/p-status/…` dans `config/routes.php` :
+
+  ```php
+  $routes->connect(
+      '/p-vignette/:codeEvent/:photoUuid',
+      ['controller' => 'Photos', 'action' => 'vignetteByUuid', 'lang' => 'fr'],
+      [
+          'pass' => ['codeEvent', 'photoUuid'],
+          'codeEvent' => '[a-zA-Z0-9]+',
+          'photoUuid' => '[a-zA-Z0-9\-]+',
+      ]
+  );
+  ```
+
+- **Accès sans connexion :** ajouter `vignetteByUuid` aux deux listes où figure `statusByUuid`, dans
+  `AppController.php` (vers la ligne 351, `Auth->allow`) et dans `PhotosController::isAuthorized` (vers la ligne 95).
+- **Action :** dans `PhotosController.php`, à côté de `statusByUuid` :
+
+  ```php
+  /**
+   * Vignette d'une photo par code événement + photo_uuid, pour l'aperçu des ventes dans la Régie.
+   * Publique comme /p/{code_event}/{photo_uuid} : 302 vers la vignette, 404 si absente ou supprimée.
+   */
+  public function vignetteByUuid(string $codeEvent, string $photoUuid)
+  {
+      $this->autoRender = false;
+
+      $photo = $this->Photos->find()
+          ->innerJoinWith('Evenements', function ($q) use ($codeEvent) {
+              return $q->where(['Evenements.code_logiciel' => $codeEvent, 'Evenements.deleted' => false]);
+          })
+          ->where([
+              'Photos.uuid' => $photoUuid,
+              'Photos.deleted' => false,
+              'Photos.is_in_corbeille' => false,
+              'Photos.is_validate' => true,
+          ])
+          ->order(['Photos.type_media' => 'ASC', 'Photos.id' => 'ASC']) // une image avant une vidéo
+          ->first();
+
+      if (empty($photo)) {
+          return $this->response->withStatus(404);
+      }
+      $url = $photo->type_media == 'video' && !empty($photo->url_miniature_video)
+          ? $photo->url_miniature_video
+          : $photo->url_thumb_bo;
+      if (empty($url)) {
+          return $this->response->withStatus(404);
+      }
+
+      return $this->response
+          ->withHeader('Cache-Control', 'public, max-age=300')
+          ->withLocation($url)
+          ->withStatus(302);
+  }
+  ```
+
+  **À vérifier pendant l'écriture :**
+  - les colonnes dont les champs virtuels `url_thumb_bo` et `url_miniature_video` ont besoin (`evenement_id`, `name`,
+    `media_url`, `is_croppee`, `type_media_id`, `miniature_video`) ;
+  - le tri par `type_media`, qui suppose un enum dans l'ordre `photo` puis `video`.
+
+### 3.4 Liste des photos d'un code (galerie, avec secret)
+
+`GET /api/regie/photos?code=LIBM&bornes=C95,C96&du=2026-12-05%2000:00:00&au=2026-12-07%2006:00:00&page=1&par_page=60`
+
+**Contrôleur :** un contrôleur à part, `src/Controller/Api/RegiePhotosController.php`.
+- Il est hors JWT : son action est dans `$this->Auth->allow([...])`.
+- Il contrôle un secret partagé, reçu dans l'en-tête `X-Regie-Token` et comparé avec `hash_equals` à
+  `env('REGIE_API_TOKEN')`. Secret absent ou faux : 401. Jamais de secret dans l'URL.
+
+**Route :** à ajouter dans `Router::prefix('api', …)`, avant `$routes->fallbacks()` :
+
+```php
+$routes->connect('/regie/photos', ['controller' => 'RegiePhotos', 'action' => 'liste'], ['_method' => 'GET']);
+```
+
+**Paramètres :**
+- **`code`** : obligatoire.
+- **`bornes`** : numéros séparés par des virgules (`borne_infos.numero_borne`). La Régie l'envoie toujours, car un
+  même code peut tourner sur des bornes hors Régie.
+- **`du` / `au`** : bornes de `date_photo` en heure locale, facultatives.
+- **`page`** commence à 1 ; **`par_page`** vaut 60 par défaut, 100 au plus.
+
+**Photos renvoyées :** seulement les photos visibles (`deleted = 0`, `is_in_corbeille = 0`, `is_validate = 1`,
+`deleted_via_rgpd = 0`), triées par `date_photo` décroissant.
+
+**Réponse 200 :** `{ "total": 245, "page": 1, "par_page": 60, "photos": [ … ] }`. Un code inconnu donne `total: 0`.
+
+**Une photo :**
+
+```json
+{
+  "uuid": "3f2c…",
+  "borne": "C95",
+  "date_photo": "2026-12-06 02:15:12",
+  "type_media": "photo",
+  "url_photo": "https://…",
+  "url_vignette": "https://…",
+  "count_print": 1,
+  "test": false
+}
+```
+
+| Champ | Source chez Booth |
+| --- | --- |
+| `uuid` | `photos.uuid`, `null` s'il est vide |
+| `borne` | `borne_infos.numero_borne` (par `photos.borne_info_id`), `null` si la borne est inconnue |
+| `date_photo` | `photos.date_photo`, en heure locale de la borne (Paris), format `AAAA-MM-JJ HH:MM:SS` |
+| `type_media` | `photo` ou `video` |
+| `url_photo` | champ virtuel `url_photo` |
+| `url_vignette` | `url_thumb_bo` ; pour une vidéo, `url_miniature_video` |
+| `count_print` | `photos.count_print` |
+| `test` | `photos.test_mode` |
+
+### 3.5 Configuration
+
+- **Booth :** variable d'environnement `REGIE_API_TOKEN`, en dev et en prod (pour 3.4 seulement).
+- **Régie :**
+  - `BOOTH_URL` : racine publique de Booth, pour `/p-vignette/…` et `/p/…` ;
+  - `BOOTH_API_TOKEN` : même valeur que `REGIE_API_TOKEN`.
+
+### 3.6 Essais côté Booth
+
+```bash
+# Vignette : 302 vers l'image, 404 pour un uuid inconnu
+curl -i "$BOOTH/p-vignette/LIBM/<photo_uuid d une séance>"
+
+# Galerie : 200 avec le secret, 401 sans
+curl "$BOOTH/api/regie/photos?code=LIBM&bornes=C95&du=2026-12-05%2000:00:00" -H "X-Regie-Token: $TOKEN"
+curl -i "$BOOTH/api/regie/photos?code=LIBM"
+```
+
+### 3.7 Ce que Booth a livré (écarts avec 3.3 à 3.5)
+
+- **Vignette :** écarte aussi les photos supprimées via le RGPD et celles refusées par la modération. Une vidéo sans
+  miniature renvoie une image par défaut. Un 404 est servi avec `no-store`.
+- **Liste :**
+  - écarte aussi les fichiers masqués par Booth (originales non synchronisées…) ;
+  - `bornes` vide donne zéro photo ; `bornes` absent donne toutes les bornes, à éviter ;
+  - `du` / `au` acceptent aussi un `T`, l'heure sans les secondes ou une date seule (`au` vaut alors 23:59:59) ;
+  - deux réponses en plus : **405** (autre méthode que GET) et **503** (secret pas configuré chez Booth) ;
+  - `uuid`, `borne` et `date_photo` peuvent valoir `null`. Les photos sans date viennent en dernier, et un filtre
+    `du` / `au` les exclut.
+- **Pas de CORS :** la liste ne s'appelle que de serveur à serveur.
+- **Instance :** la Régie de dev et la Régie de prod lisent toutes les deux **Booth prod**
+  (`BOOTH_URL=https://booth.selfizee.fr`). `BOOTH_API_TOKEN` a la même valeur partout et est transmis à part.
+
+## 4. Modifications côté Régie
+
+### API (`regie-selfizee-api`)
+
+**Ventes :** la liste, le détail et les dernières ventes du tableau de bord cherchent la photo d'une vente dans cet
+ordre :
+1. un média de la Régie par `photo_uuid` (existant) ;
+2. **une photo Booth** (nouveau). Si le code de la séance (`parcours.evenement`) n'est pas un événement de la Régie,
+   `photoUrl` vaut `BOOTH_URL/p-vignette/{code}/{photo_uuid}`. Il n'y a aucun appel à Booth : c'est juste une adresse ;
+3. un média de la Régie par borne et heure (approximatif, existant).
+
+Une photo Booth est marquée `source: "booth"`. Le détail d'un paiement ajoute `lienBooth`, qui vaut
+`BOOTH_URL/p/{code}/{photo_uuid}` (la page de la photo chez Booth).
+
+**Raison « sans photo » :** pour une séance booth, « Photo chez Booth (événement booth {code}) » au lieu de
+« événement non relié à la Régie ».
+
+**Galerie :** nouvelle route `GET /api/lieux/:id/medias/booth/:bid?du=&au=&page=` (`src/routes/medias.ts`, logique dans
+`src/lib/photosBooth.ts`). Le résumé de la galerie (`/api/lieux/:id/medias/resume`) liste aussi les créneaux booth du
+lieu (`booth`), pour le sélecteur.
+- Droit `medias.view`, avec vérification de l'accès au lieu.
+- Elle appelle la route 3.4 avec :
+  - le code du créneau ;
+  - les bornes affectées au lieu sur la période ;
+  - la période du créneau (pour un booth par défaut, la période choisie dans la galerie).
+- Délai de 5 s. Toute réponse autre qu'un 200 lisible donne **502 `BOOTH_INDISPONIBLE`** ; sans `BOOTH_URL` ou
+  `BOOTH_API_TOKEN`, **503 `BOOTH_NON_CONFIGURE`**. La galerie affiche le message.
+- Sans borne affectée au lieu sur la période, ou si la période choisie est hors du créneau, Booth n'est pas appelé.
+- Chaque photo est marquée « vendue » si son uuid correspond à une vente.
+
+**Environnement :** `BOOTH_URL` et `BOOTH_API_TOKEN` (Coolify, dev et prod).
+
+**Droits :** aucune nouvelle clé.
+
+### Back-office (`regie-selfizee-web`)
+
+- **Liste des ventes et détail d'un paiement :**
+  - une vignette Booth s'affiche comme les autres ;
+  - si l'image ne se charge pas (404 chez Booth), on revient à la case « ? » avec le message « Photo pas trouvée chez
+    Booth » ;
+  - dans le détail, un bouton « Voir chez Booth » ouvre `lienBooth`.
+- **Galerie du lieu** (`GalerieMedias`) :
+  - les créneaux booth apparaissent dans le sélecteur d'événement (« LIBM · Church défaut (booth) ») ;
+  - les vignettes viennent de Booth ;
+  - la fenêtre d'une photo affiche la photo Booth avec la mention « Photo chez Booth ».
+- **Ligne du créneau booth** (`EvenementsLieu`) : un lien « Galerie ». **Pas encore fait** : des modifications locales
+  (zip verrouillé, revue du 03/12) touchent ces lignes. En attendant, la galerie s'ouvre par l'onglet Photos du lieu,
+  ou par `?onglet=photos&evenement=booth:<id>`.
+
+## 5. Ordre de livraison
+
+1. **Booth, en dev :** 3.2 et 3.3. Cela suffit pour les aperçus des ventes.
+2. **Régie :** les aperçus des ventes, testables dès que `/p-vignette/…` répond.
+3. **Booth puis Régie :** 3.4 et la galerie.
+4. **Essai :** la vente C95 de LIBM du 06/12 à 02:16 (séance 6H2UNW) doit montrer son aperçu.
+5. **Prod :** Booth d'abord, la Régie ensuite.
+
+## 6. Limites acceptées
+
+- **La Régie ne garde rien.** Une photo supprimée chez Booth (corbeille, RGPD, purge) n'a plus d'aperçu : la case
+  « ? » revient.
+- **Ni page souvenir ni mails Régie** pour ces séances : Booth s'en charge.
+- **La vignette est publique**, comme la page `/p/{code}/{uuid}` qui montre déjà la photo.
+- **Une séance sans parcours** n'a pas de code d'événement dans la Régie, donc pas d'aperçu Booth. C'est le cas d'une
+  borne trop ancienne pour envoyer ses parcours.
+
+## 7. Questions ouvertes
+
+- ~~Quelle instance de Booth la Régie de dev doit-elle lire ?~~ Booth prod, en dev comme en prod (réponse de Booth du
+  07/12).

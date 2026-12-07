@@ -11,6 +11,7 @@ import { disponibilite } from "../stats/disponibilite.js";
 import { apercusCadres, entonnoir, parcoursParTranche, photosPrisesParcours } from "../stats/parcours.js";
 import { userCan } from "../middleware/permissions.js";
 import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
+import { raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
 import { urlPhoto } from "../lib/photos.js";
 import { privatisationsParLieu, seriePrivatisations, totauxPrivatisations } from "../stats/privatisations.js";
 
@@ -262,13 +263,25 @@ async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
   const apercus = avecPhotos ? await apercusSeances(rows.map((r) => r.pikcloud_uuid as string | null)) : new Map();
   // Sans photo reliée par photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : par borne et heure, comme les Paiements
   const sansPhoto = rows.filter((r) => !(r.pikcloud_uuid && apercus.get(r.pikcloud_uuid as string)?.vignette));
+  // Séance d'un événement booth : photo chez Booth, vignette chargée par le navigateur (docs/photos-booth-dans-regie.md)
+  const booth = avecPhotos
+    ? await seancesBooth(
+        sansPhoto.map((r) => ({
+          id: BigInt(r.id as bigint),
+          borneId: n(r.borne_id),
+          transactionIdModule: r.transaction_id_module as string,
+          pikcloudUuid: (r.pikcloud_uuid as string | null) ?? null,
+        }))
+      )
+    : new Map<bigint, SeanceBooth>();
+  const sansPhotoRegie = sansPhoto.filter((r) => !booth.has(BigInt(r.id as bigint)));
   const approches = avecPhotos
-    ? await apercusParBorneEtHeure(sansPhoto.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date, transactionIdModule: r.transaction_id_module as string })))
+    ? await apercusParBorneEtHeure(sansPhotoRegie.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date, transactionIdModule: r.transaction_id_module as string })))
     : new Map<bigint, never>();
   // Toujours sans photo : pourquoi (retour de Seb du 07/12 : « à cause de quoi ? »)
   const raisons = avecPhotos
     ? await raisonsSansPhoto(
-        sansPhoto
+        sansPhotoRegie
           .filter((r) => !approches.get(BigInt(r.id as bigint))?.vignette)
           .map((r) => ({
             id: BigInt(r.id as bigint),
@@ -280,24 +293,30 @@ async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
           }))
       )
     : new Map<bigint, string>();
-  return rows.map((r) => ({
-    raisonSansPhoto: raisons.get(BigInt(r.id as bigint)) ?? null,
-    photoUrl:
-      (r.pikcloud_uuid ? apercus.get(r.pikcloud_uuid as string)?.vignette : null) ||
-      approches.get(BigInt(r.id as bigint))?.vignette ||
-      urlPhoto(r.pikcloud_uuid as string | null),
-    id: String(r.id),
-    horodatage: r.horodatage as Date,
-    montantTtcCents: n(r.montant_ttc_cents),
-    montantHtCents: n(r.montant_ht_cents),
-    produitCode: r.produit_code as string,
-    produitLibelle: r.produit_libelle as string | null,
-    nbTirages: n(r.nb_tirages),
-    moyenPaiement: r.moyen as string,
-    lieuId: n(r.lieu_id),
-    lieu: r.enseigne as string,
-    borne: r.identifiant as string,
-  }));
+  return rows.map((r) => {
+    const b = booth.get(BigInt(r.id as bigint));
+    return {
+      // Photo chez Booth : la raison ne s'affiche que si sa vignette ne se charge pas (404 chez Booth)
+      raisonSansPhoto: b ? raisonBooth(b) : (raisons.get(BigInt(r.id as bigint)) ?? null),
+      photoUrl:
+        (r.pikcloud_uuid ? apercus.get(r.pikcloud_uuid as string)?.vignette : null) ||
+        (b && vignetteBooth(b)) ||
+        approches.get(BigInt(r.id as bigint))?.vignette ||
+        urlPhoto(r.pikcloud_uuid as string | null),
+      photoBooth: !!b,
+      id: String(r.id),
+      horodatage: r.horodatage as Date,
+      montantTtcCents: n(r.montant_ttc_cents),
+      montantHtCents: n(r.montant_ht_cents),
+      produitCode: r.produit_code as string,
+      produitLibelle: r.produit_libelle as string | null,
+      nbTirages: n(r.nb_tirages),
+      moyenPaiement: r.moyen as string,
+      lieuId: n(r.lieu_id),
+      lieu: r.enseigne as string,
+      borne: r.identifiant as string,
+    };
+  });
 }
 
 /** Commissions des périodes calculées comprises dans la période affichée (réservé admin). */

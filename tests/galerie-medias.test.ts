@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import request from "supertest";
 import sharp from "sharp";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { creerApp } from "../src/app.js";
 import { prisma } from "../src/lib/prisma.js";
 import { ecrireBuffer } from "../src/lib/stockage.js";
@@ -298,5 +298,174 @@ describe("ventes : photo de la séance", () => {
     expect(ligne("T1").photoUrl).toMatch(/^data:image/);
     expect(ligne("T2").photoUrl).toMatch(/^data:image/);
     expect(ligne("T3").photoUrl).toBeNull();
+  });
+
+  // Événement booth (docs/photos-booth-dans-regie.md) : la photo reste chez Booth, la Régie donne l'adresse publique de sa
+  // vignette et de sa page, d'après le code et le photo_uuid du parcours de la séance
+  it("événement booth : vignette et page chez Booth, jamais de rapprochement par l'heure", async () => {
+    const avant = process.env.BOOTH_URL;
+    process.env.BOOTH_URL = "https://booth.exemple.fr/";
+    try {
+      const empreinte = "a1b2".repeat(16); // la borne envoie une empreinte de 64 caractères, que pikcloud_uuid refuse
+      const lot = await prisma.importLot.create({ data: { source: "API", type: "PARCOURS", payloadSha256: "2".repeat(64), payload: {}, statut: "OK" } });
+      const parcours = (parcoursId: string, evenement: string, debut: string, photoUuid: string | null) => ({
+        borneId: borneS12, parcoursId, importId: lot.id, lieuId: lieuA, evenement, kit: "nightlife", photoUuid,
+        debut: new Date(debut), fin: new Date(new Date(debut).getTime() + 90_000), jourLocal: new Date(debut.slice(0, 10) + "T00:00:00Z"),
+        heureLocale: 22, dureeS: 90, issue: "validee", etapes: {}, photos: 1, tirages: 1, brut: {},
+      });
+      await prisma.parcours.createMany({
+        data: [
+          parcours("S12-20261105-BOOTH1", "LIBM", "2026-11-05T21:02:00Z", empreinte), // code booth
+          parcours("S12-20261105-REGIE1", "raab", "2026-11-05T21:01:00Z", "f".repeat(64)), // événement de la Régie (RAAB), casse différente
+        ],
+      });
+      const typeModule = await prisma.typeModulePaiement.findFirstOrThrow();
+      const base = { borneId: borneS12, lieuId: lieuA, offsetMinutes: 60, jourLocal: new Date("2026-11-05T00:00:00Z"), montantTtcCents: 350, tauxTvaBp: 2000, montantHtCents: 292,
+        statut: "ACCEPTEE" as const, typeModuleId: typeModule.id, moyenPaiement: "CB" as const, produitCode: "PHOTO", nbTirages: 1, logicielVersion: "2.0.3195", importId: lot.id };
+      await prisma.transaction.createMany({
+        data: [
+          // payée 4 min après multi2 : sans le code booth, elle prendrait cette photo par l'heure
+          { ...base, transactionIdModule: "S12-20261105-BOOTH1-2", horodatage: new Date("2026-11-05T21:04:00Z") },
+          { ...base, transactionIdModule: "S12-20261105-REGIE1-1", horodatage: new Date("2026-11-05T21:05:00Z") },
+        ],
+      });
+
+      const d = (await admin.get(`/api/ventes/${await venteId("S12-20261105-BOOTH1-2")}`).expect(200)).body;
+      expect(d.media).toBeNull();
+      expect(d.photoBooth).toBe(true);
+      expect(d.photoUrl).toBe(`https://booth.exemple.fr/p-vignette/LIBM/${empreinte}`);
+      expect(d.lienBooth).toBe(`https://booth.exemple.fr/p/LIBM/${empreinte}`);
+      expect(d.raisonSansPhoto).toBe("Photo pas trouvée chez Booth (événement booth LIBM)");
+
+      // Séance d'un événement de la Régie : pas Booth
+      const r = (await admin.get(`/api/ventes/${await venteId("S12-20261105-REGIE1-1")}`).expect(200)).body;
+      expect(r.photoBooth).toBe(false);
+      expect(r.lienBooth).toBeNull();
+
+      const liste = (await admin.get(`/api/ventes?lieuId=${lieuA}&type=tout&cartes=toutes`).expect(200)).body;
+      const ligne = (id: string) => liste.lignes.find((l: { transactionIdModule: string }) => l.transactionIdModule === id);
+      expect(ligne("S12-20261105-BOOTH1-2")).toMatchObject({ photoBooth: true, photoUrl: `https://booth.exemple.fr/p-vignette/LIBM/${empreinte}` });
+      expect(ligne("S12-20261105-REGIE1-1").photoBooth).toBe(false);
+      expect(ligne("T2").photoUrl).toMatch(/^data:image/); // multi2 reste à T2
+
+      // Sans BOOTH_URL : pas d'adresse, la raison le dit
+      delete process.env.BOOTH_URL;
+      const sans = (await admin.get(`/api/ventes/${await venteId("S12-20261105-BOOTH1-2")}`).expect(200)).body;
+      expect(sans.photoUrl).toBeNull();
+      expect(sans.lienBooth).toBeNull();
+      expect(sans.raisonSansPhoto).toBe("Photo chez Booth (événement booth LIBM), pas affichable ici");
+
+      // Sans medias.view (commerciale du lieu) : rien de Booth non plus, ce sont des photos de personnes
+      process.env.BOOTH_URL = "https://booth.exemple.fr";
+      const sansMedias = en("alice@test.fr", "app.access,pages.lieux.view,lieux.view_own,paiements.view");
+      const a = (await sansMedias.get(`/api/ventes/${await venteId("S12-20261105-BOOTH1-2")}`).expect(200)).body;
+      expect(a.photoUrl).toBeNull();
+      expect(a.photoBooth).toBe(false);
+    } finally {
+      if (avant === undefined) delete process.env.BOOTH_URL;
+      else process.env.BOOTH_URL = avant;
+    }
+  });
+});
+
+// Galerie d'un créneau booth (docs/photos-booth-dans-regie.md) : la liste est lue chez Booth, rien n'est copié
+describe("galerie : créneau booth", () => {
+  const empreinte = "c3d4".repeat(16);
+  let creneau: number;
+  let appels: { url: URL; jeton: string | null }[];
+  const reponseBooth = (corps: unknown, status = 200) => {
+    appels = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: { headers: Record<string, string> }) => {
+        appels.push({ url: new URL(url), jeton: init.headers["X-Regie-Token"] ?? null });
+        return new Response(typeof corps === "string" ? corps : JSON.stringify(corps), { status });
+      })
+    );
+  };
+  const env = { url: process.env.BOOTH_URL, jeton: process.env.BOOTH_API_TOKEN };
+
+  beforeEach(async () => {
+    process.env.BOOTH_URL = "https://booth.exemple.fr";
+    process.env.BOOTH_API_TOKEN = "secret-booth";
+    await prisma.affectationBorne.create({ data: { borneId: borneS12, lieuId: lieuA, debut: new Date("2026-01-01T00:00:00Z") } });
+    creneau = (
+      await prisma.evenementBooth.create({
+        data: { lieuId: lieuA, code: "LIBM", nom: "Church", dateDebut: new Date("2026-11-05"), dateFin: new Date("2026-11-06"), heureDebut: "20:00", heureFin: "06:00" },
+      })
+    ).id;
+    // Une vraie vente de la séance de la première photo (lien par le parcours : empreinte de 64 caractères)
+    const lot = await prisma.importLot.create({ data: { source: "API", type: "PARCOURS", payloadSha256: "3".repeat(64), payload: {}, statut: "OK" } });
+    await prisma.parcours.create({
+      data: {
+        borneId: borneS12, parcoursId: "S12-20261105-BTH001", importId: lot.id, lieuId: lieuA, evenement: "LIBM", kit: "nightlife", photoUuid: empreinte,
+        debut: new Date("2026-11-05T21:14:00Z"), fin: new Date("2026-11-05T21:16:00Z"), jourLocal: new Date("2026-11-05T00:00:00Z"),
+        heureLocale: 22, dureeS: 120, issue: "validee", etapes: {}, photos: 1, tirages: 1, brut: {},
+      },
+    });
+    const typeModule = await prisma.typeModulePaiement.findFirstOrThrow();
+    await prisma.transaction.create({
+      data: {
+        borneId: borneS12, transactionIdModule: "S12-20261105-BTH001-1", lieuId: lieuA, horodatage: new Date("2026-11-05T21:16:00Z"), offsetMinutes: 60,
+        jourLocal: new Date("2026-11-05T00:00:00Z"), montantTtcCents: 350, tauxTvaBp: 2000, montantHtCents: 292, statut: "ACCEPTEE", typeModuleId: typeModule.id,
+        moyenPaiement: "CB", produitCode: "PHOTO", nbTirages: 1, logicielVersion: "2.0.3195", importId: lot.id,
+      },
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    if (env.url === undefined) delete process.env.BOOTH_URL;
+    else process.env.BOOTH_URL = env.url;
+    if (env.jeton === undefined) delete process.env.BOOTH_API_TOKEN;
+    else process.env.BOOTH_API_TOKEN = env.jeton;
+  });
+
+  it("le résumé de la galerie liste les créneaux booth du lieu", async () => {
+    const r = (await alice.get(`/api/lieux/${lieuA}/medias/resume`).expect(200)).body;
+    expect(r.booth).toEqual([expect.objectContaining({ id: creneau, code: "LIBM", nom: "Church", parDefaut: false, dateDebut: "2026-11-05", dateFin: "2026-11-06" })]);
+  });
+
+  it("lit la liste chez Booth : code, bornes du lieu, période du créneau, secret ; photos vendues marquées", async () => {
+    reponseBooth({
+      total: 2, page: 1, par_page: 48,
+      photos: [
+        { uuid: empreinte, borne: "S12", date_photo: "2026-11-05 22:15:12", type_media: "photo", url_photo: "https://cdn.exemple.fr/1.jpg", url_vignette: "https://cdn.exemple.fr/t1.jpg", count_print: 1, test: false },
+        { uuid: null, borne: "S12", date_photo: null, type_media: "video", url_photo: "https://cdn.exemple.fr/2.mp4", url_vignette: "https://cdn.exemple.fr/t2.jpg", count_print: null, test: true },
+      ],
+    });
+    const r = (await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(200)).body;
+    expect(appels).toHaveLength(1);
+    const { url, jeton } = appels[0];
+    expect(`${url.origin}${url.pathname}`).toBe("https://booth.exemple.fr/api/regie/photos");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ code: "LIBM", bornes: "S12", du: "2026-11-05 20:00:00", au: "2026-11-06 06:00:00", page: "1", par_page: "48" });
+    expect(jeton).toBe("secret-booth");
+    expect(r).toMatchObject({ total: 2, page: 1, du: "2026-11-05 20:00:00", au: "2026-11-06 06:00:00", bornes: ["S12"] });
+    expect(r.photos[0]).toEqual({
+      uuid: empreinte, borne: "S12", datePhoto: "2026-11-05T21:15:12.000Z", video: false, urlPhoto: "https://cdn.exemple.fr/1.jpg", urlVignette: "https://cdn.exemple.fr/t1.jpg",
+      nbTirages: 1, test: false, vendue: true, lienBooth: `https://booth.exemple.fr/p/LIBM/${empreinte}`,
+    });
+    expect(r.photos[1]).toMatchObject({ uuid: null, datePhoto: null, video: true, test: true, vendue: false, lienBooth: null });
+
+    // Jours choisis dans la galerie : la période se réduit ; hors du créneau, rien n'est demandé à Booth
+    reponseBooth({ total: 0, page: 1, par_page: 48, photos: [] });
+    await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}?du=2026-11-06&page=2`).expect(200);
+    expect(Object.fromEntries(appels[0].url.searchParams)).toMatchObject({ du: "2026-11-06 00:00:00", au: "2026-11-06 06:00:00", page: "2" });
+    reponseBooth({ total: 0, page: 1, par_page: 48, photos: [] });
+    expect((await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}?du=2026-11-10`).expect(200)).body).toMatchObject({ total: 0, photos: [] });
+    expect(appels).toHaveLength(0);
+  });
+
+  it("Booth pas à jour, en panne ou pas configuré : erreur claire ; créneau d'un autre lieu, lieu hors périmètre ou sans medias.view : 404", async () => {
+    reponseBooth("<html>Page introuvable</html>", 404);
+    expect((await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(502)).body.error).toBe("BOOTH_INDISPONIBLE");
+    reponseBooth({ photos: "pas une liste" });
+    expect((await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(502)).body.error).toBe("BOOTH_INDISPONIBLE");
+    delete process.env.BOOTH_API_TOKEN;
+    expect((await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(503)).body.error).toBe("BOOTH_NON_CONFIGURE");
+
+    await bob.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(404); // pas son lieu : introuvable pour lui
+    await alice.get(`/api/lieux/${lieuB}/medias/booth/${creneau}`).expect(404); // lieu B : pas à Alice
+    await admin.get(`/api/lieux/${lieuB}/medias/booth/${creneau}`).expect(404); // créneau du lieu A demandé sur le lieu B
+    await tech.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(404); // comme la galerie du lieu
   });
 });
