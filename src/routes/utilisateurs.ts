@@ -131,7 +131,7 @@ utilisateursRouter.post(
   requirePerm("entreprises.manage"),
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const id = Number(req.params.id);
-    const d = z.object({ entrepriseId: z.number().int().positive(), profilId: z.number().int().positive() }).parse(req.body);
+    const d = z.object({ entrepriseId: z.number().int().positive(), profilIds: z.array(z.number().int().positive()).min(1).max(20) }).parse(req.body);
     const ancien = await prisma.user.findFirst({
       where: { id, compte: "KONITYS" },
       select: { id: true, email: true, nom: true, prenom: true, accesLieux: { select: { lieu: { select: { id: true, enseigne: true, entrepriseId: true } } } } },
@@ -144,7 +144,7 @@ utilisateursRouter.post(
     await prisma.lieu.updateMany({ where: { id: { in: lieux.map((l) => l.id) }, entrepriseId: null }, data: { entrepriseId: d.entrepriseId } });
     // Le nom tient lieu d'e-mail tant que la personne ne s'est jamais connectée : on ne le recopie pas
     const nom = ancien.nom && ancien.nom !== ancien.email ? ancien.nom : ancien.email.split("@")[0];
-    const compteId = await creerCompteClient(d.entrepriseId, { email: ancien.email, prenom: ancien.prenom || "-", nom, profilId: d.profilId, lieuIds: lieux.map((l) => l.id) });
+    const compteId = await creerCompteClient(d.entrepriseId, { email: ancien.email, prenom: ancien.prenom || "-", nom, profilIds: d.profilIds, lieuIds: lieux.map((l) => l.id) });
     await prisma.user.update({ where: { id }, data: { isActive: false } });
     res.status(201).json({ id: compteId });
   })

@@ -189,5 +189,39 @@ export function buildPermissionsSchema() {
   return { app: APP_KEY, label: "Régie Selfizee", version: 11, groups: GROUPES };
 }
 
+/**
+ * Droits qu'un compte du realm « regie » (client d'une entreprise, apporteur d'affaires) peut recevoir de ses profils :
+ * les autres sont ignorés pour lui, même cochés par erreur dans un de ses profils de l'Admin Panel. Retour de Seb du
+ * 05/12/2026 : la fiche d'un lieu (onglet Informations, modification) et le suivi sont pour Selfizee seulement.
+ * Les quatre blocs de Seb : stats CA (tableau de bord, analyses, ventes du lieu), configuration, commissions, photos.
+ */
+export const DROITS_COMPTES_REGIE = new Set([
+  "app.access",
+  "lieux.view_own",
+  // Stats CA : tableau de bord et analyses de ses lieux, page des ventes (paiements)
+  "pages.tableau_de_bord.view",
+  "pages.analyse.view",
+  "pages.comportements.view",
+  "ventes.view",
+  "ventes.export",
+  "pages.paiements.view",
+  "paiements.view",
+  // Configuration des événements de ses lieux
+  "evenements.view",
+  "evenements.edit",
+  // Commissions
+  "pages.commissions.view",
+  "commissions.view",
+  // Photos des séances et contacts laissés par les invités
+  "medias.view",
+  "souvenir.contacts_view",
+  // Client admin : les comptes de son entreprise
+  "pages.mon_entreprise.view",
+  "comptes_entreprise.manage",
+  // Apporteur d'affaires
+  "pages.mes_apports.view",
+  "apporteurs.view_own",
+]);
+
 /** Toutes les clés du schéma (contrôle des fautes de frappe dans les tests) */
 export const CLES = new Set(GROUPES.flatMap((g) => g.permissions.map((p) => p.key)));

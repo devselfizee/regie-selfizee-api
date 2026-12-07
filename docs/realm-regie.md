@@ -28,7 +28,9 @@ Même serveur Keycloak que les salariés (`KEYCLOAK_URL`), nouveau realm.
 | Vérification de l'e-mail (*Verify email*) | activée |
 | *Remember me* | au choix (conseillé : activé) |
 | SMTP (*Email*) | l'expéditeur Selfizee habituel (l'invitation et le mot de passe oublié partent d'ici) |
-| Thème de connexion | logo et couleurs Selfizee / Régie (« domaine et logo de la régie ») |
+| Nom affiché (*Display name*) | `Selfizee` (jamais « Régie » : ce sont des clients) |
+| Thèmes (*Themes*) | *Login theme* et *Email theme* : `selfizee` (voir 1.4) |
+| Expéditeur (*Email → From display name*) | `Selfizee` |
 | Politique de mot de passe | au moins celle du realm `konitys` |
 | Durées de session | comme `konitys` |
 
@@ -57,6 +59,23 @@ L'API de la Régie l'utilise pour créer les comptes, envoyer les invitations, a
 | Rôles du compte de service | client `realm-management` → `manage-users`, `view-users` (rien d'autre) |
 
 Récupérer son secret (*Credentials*) et le poser dans Coolify (`KEYCLOAK_REGIE_ADMIN_CLIENT_SECRET`), jamais ailleurs.
+
+### 1.4 Thème « selfizee » (pages de connexion et e-mails) — 07/12/2026
+Retour de Seb du 05/12 : les e-mails et les pages de mot de passe doivent être à la charte Selfizee, en HTML, sans
+« Régie » ni « votre administrateur ». Le thème est dans ce dépôt : `keycloak/themes/selfizee/`.
+
+| Partie | Contenu |
+|---|---|
+| `login/` | connexion, choix du mot de passe, vérification d'adresse, lien expiré : logo Selfizee, fond sombre, carte blanche, bouton rose ; textes français revus (`messages_fr.properties`) |
+| `email/` | invitation (`executeActions`), mot de passe oublié, vérification d'adresse : HTML à la charte + versions texte ; objets revus |
+
+Installation (admin Keycloak) :
+1. Copier le dossier `selfizee` dans `/opt/keycloak/themes/` du conteneur Keycloak (volume persistant), ou l'empaqueter
+   en JAR dans `/opt/keycloak/providers/`.
+2. Redémarrer Keycloak (Restart dans Coolify).
+3. Realm `regie` → *Realm settings → Themes* : *Login theme* = `selfizee`, *Email theme* = `selfizee` ; *General* :
+   *Display name* = `Selfizee` ; *Email* : *From display name* = `Selfizee`. Puis Restart (sinon l'ancien réglage reste servi).
+4. En prod : changer `logoUrl` et `espaceClientUrl` dans `email/theme.properties` (adresse publique de l'espace client).
 
 ---
 
@@ -94,21 +113,30 @@ la Régie le garde en cache et le renouvelle 30 s avant l'expiration.
 salariés gardent le comportement actuel.
 
 ### 2.3 Profils à créer dans l'Admin Panel
-Après déploiement : *Profils & Droits → `regie` → Rafraîchir* (nouvelles clés, schéma version 5), puis créer par
-exemple :
+Après déploiement : *Profils & Droits → `regie` → Rafraîchir*.
 
-| Profil | Droits `regie` conseillés |
+**Un profil par case (07/12/2026, retour de Seb du 05/12).** À l'invitation, on coche les accès du compte ; chaque case est
+un petit profil de l'Admin Panel, et le compte cumule les droits des profils cochés. Créer :
+
+| Profil (= une case) | Droits `regie` |
 |---|---|
-| Client régie – chiffres | `app.access`, `lieux.view_own`, `ventes.view` et les pages de chiffres voulues |
-| Client régie – complet | le précédent + ce qu'un gérant peut voir (photos, paiements…) |
-| Client régie – événements | le précédent + la gestion des événements de ses lieux |
-| Client régie – admin | le profil choisi + `pages.mon_entreprise.view`, `comptes_entreprise.manage` |
+| Client – stats CA | `app.access`, `lieux.view_own`, `pages.tableau_de_bord.view`, `ventes.view`, `pages.paiements.view`, `paiements.view` (+ `ventes.export`, `pages.analyse.view`, `pages.comportements.view` si voulu) |
+| Client – configuration | `app.access`, `lieux.view_own`, `evenements.view` (+ `evenements.edit` pour modifier) |
+| Client – commissions | `app.access`, `lieux.view_own`, `pages.commissions.view`, `commissions.view` |
+| Client – photos | `app.access`, `lieux.view_own`, `medias.view` (+ `souvenir.contacts_view` pour les contacts des invités) |
+| Client – admin de son entreprise | `app.access`, `pages.mon_entreprise.view`, `comptes_entreprise.manage` |
 
-Ne jamais donner à un profil client : `lieux.view_any` (sans effet de toute façon pour un compte client),
-`entreprises.manage`, `utilisateurs.manage`, ni les droits d'administration.
+Ce que voit le client : avec « stats CA », le tableau de bord (limité à ses lieux) et les ventes ; sans, il arrive sur
+son lieu, dans le premier onglet permis (configuration, commissions ou photos).
 
-Noter les **ids** de ces profils : ils vont dans `REGIE_PROFILS_CLIENTS` (seuls ces profils peuvent être attribués à un
-compte client, par Selfizee comme par un client admin).
+**Liste fermée.** Un compte du realm `regie` ne reçoit que les droits de `DROITS_COMPTES_REGIE`
+(`src/permissions/schema.ts`) : ceux du tableau ci-dessus et ceux des apporteurs. Les autres (fiche du lieu,
+modification, suivi, alertes, bornes, administration…) sont ignorés même s'ils sont cochés par erreur dans un profil
+client. L'onglet Informations d'un lieu n'est jamais montré à un client.
+
+Noter les **ids** de ces profils : ils vont dans `REGIE_PROFILS_CLIENTS` (seuls ces profils peuvent être cochés pour un
+compte client, par Selfizee comme par un client admin). Les comptes existants gardent leur profil, devenu leur première
+case cochée (migration `20261207100000_profils_comptes_clients`).
 
 **Apporteurs d'affaires (03/12/2026).** Ils sont aussi dans le realm `regie`, sans entreprise. Créer un profil
 « Régie – apporteur d'affaires » avec seulement `app.access`, `pages.mes_apports.view` et `apporteurs.view_own`, et mettre

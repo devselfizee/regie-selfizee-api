@@ -20,6 +20,8 @@ export interface UtilisateurRequest extends AuthRequest {
     entrepriseId?: number | null;
     /** Compte régie : profil de l'Admin Panel qui fait ses droits */
     profilId?: number | null;
+    /** Compte client : profils cochés */
+    profilIds?: number[];
     /** Compte régie : profils ajoutés au sien (client qui est aussi apporteur : le profil apporteur, 03/12/2026) */
     profilsEnPlus?: number[];
   };
@@ -29,7 +31,7 @@ export const authDesactivee = () => !process.env.KEYCLOAK_URL && process.env.NOD
 
 const champs = {
   id: true, email: true, nom: true, prenom: true, telephone: true, role: true, isActive: true, keycloakSub: true, photoVerifieeLe: true, plateformeUserId: true,
-  profilsHub: true, adminPlateforme: true, accesLieux: { select: { lieuId: true } }, compte: true, entrepriseId: true, profilId: true,
+  profilsHub: true, adminPlateforme: true, accesLieux: { select: { lieuId: true } }, compte: true, entrepriseId: true, profilId: true, profilIds: true,
 } as const;
 
 /** L'utilisateur de la requête : ses lieux (accès client) à plat, et son périmètre */

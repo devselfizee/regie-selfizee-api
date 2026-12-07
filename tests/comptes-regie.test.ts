@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Request } from "express";
 import { realmDeLEmetteur } from "../src/middleware/auth.js";
-import { estAdminPlateforme, fusionDroits, peutVoirTout, userCan } from "../src/middleware/permissions.js";
+import { droitsPermisAuxClients, estAdminPlateforme, fusionDroits, peutVoirTout, userCan } from "../src/middleware/permissions.js";
 import { droitsDuProfil, grantsRegie, libellesDe, lireDroitsDuProfil, profilApporteur, profilsClientsAutorises, viderCacheProfils } from "../src/permissions/droitsProfils.js";
 import { peutEtreApporteur } from "../src/routes/apporteurs.js";
 import { compteRegieAdmis, lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
 import { utilisateurSuperAdmin } from "../src/lib/superAdmin.js";
 import { sorteConnexion } from "../src/routes/connexion.js";
+import { CLES, DROITS_COMPTES_REGIE } from "../src/permissions/schema.js";
 
 // Comptes clients de la Régie, realm « regie » (option 2 du 20/11/2026)
 
@@ -169,6 +170,16 @@ describe("apporteurs d'affaires dans le realm « regie » (03/12/2026)", () => {
       expect(profilApporteur("abc")).toBeNull();
       expect(profilApporteur(undefined)).toBeNull();
     });
+  });
+});
+
+describe("droits permis aux comptes clients (retour de Seb du 05/12/2026)", () => {
+  it("la fiche du lieu, sa modification et le suivi restent aux salariés, même cochés dans un profil client", () => {
+    const d = droitsPermisAuxClients({ "app.access": true, "ventes.view": true, "lieux.edit": true, "suivi.view": true, "evenements.view": true, "medias.view": true, "commissions.view": true, "lieux.view_any": true });
+    expect(d).toEqual({ "app.access": true, "ventes.view": true, "evenements.view": true, "medias.view": true, "commissions.view": true });
+  });
+  it("chaque droit permis existe dans le schéma", () => {
+    for (const k of DROITS_COMPTES_REGIE) expect(CLES.has(k), k).toBe(true);
   });
 });
 

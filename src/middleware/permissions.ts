@@ -2,7 +2,7 @@
 // Interroge le gateway (/api/permissions/me) avec le jeton de l'utilisateur, cache 30 s par jeton,
 // applique le réglage « contrôle d'accès », fail-open — sauf le périmètre des données (peutVoirTout, mode fermé).
 import type { NextFunction, Request, Response } from "express";
-import { APP_KEY } from "../permissions/schema.js";
+import { APP_KEY, DROITS_COMPTES_REGIE } from "../permissions/schema.js";
 import { estCompteRegie } from "./auth.js";
 import { droitsDuProfil, libellesDe, lireDroitsDuProfil, type RaisonDroitsNonLus } from "../permissions/droitsProfils.js";
 
@@ -79,11 +79,22 @@ export async function getMe(token: string): Promise<DroitsMoi | null> {
  * /me. Refus par défaut : sans profil ou sans réponse, aucun droit ; jamais admin ; contrôle toujours actif.
  */
 async function moiRegie(req: Request): Promise<DroitsMoi> {
-  const u = (req as Request & { utilisateur?: { profilId?: number | null; profilsEnPlus?: number[] } }).utilisateur;
-  const profils = u?.profilId ? [u.profilId, ...(u.profilsEnPlus ?? []).filter((p) => p !== u.profilId)] : [];
-  // Plusieurs profils (client et apporteur) : un droit accordé par l'un d'eux est accordé ; un profil illisible n'ajoute rien
-  const droits = fusionDroits(await Promise.all(profils.map((p) => droitsDuProfil(p))));
+  const profils = profilsDuCompte(req);
+  // Plusieurs profils (cases cochées, client et apporteur) : un droit accordé par l'un d'eux est accordé ; un profil
+  // illisible n'ajoute rien ; jamais un droit réservé aux salariés (fiche, suivi…), même mis par erreur dans un profil
+  const droits = droitsPermisAuxClients(fusionDroits(await Promise.all(profils.map((p) => droitsDuProfil(p)))));
   return { apps: { [APP_KEY]: droits }, enforcement: { globally_enabled: true }, profiles: profils };
+}
+
+/** Profils d'un compte régie : profil apporteur, profils cochés du client, profil apporteur en plus */
+function profilsDuCompte(req: Request): number[] {
+  const u = (req as Request & { utilisateur?: { profilId?: number | null; profilIds?: number[]; profilsEnPlus?: number[] } }).utilisateur;
+  return [...new Set([...(u?.profilId ? [u.profilId] : []), ...(u?.profilIds ?? []), ...(u?.profilsEnPlus ?? [])])];
+}
+
+/** Droits d'un compte régie, limités à ceux qu'un client ou un apporteur peut avoir (schema.ts, DROITS_COMPTES_REGIE) */
+export function droitsPermisAuxClients(droits: Record<string, boolean>): Record<string, boolean> {
+  return Object.fromEntries(Object.entries(droits).filter(([k]) => DROITS_COMPTES_REGIE.has(k)));
 }
 
 /** Réunion des droits de plusieurs profils (null : profil illisible, ignoré) */
@@ -97,6 +108,8 @@ export function fusionDroits(listes: (Record<string, boolean> | null)[]): Record
 export interface DiagnosticAcces {
   code: "SANS_PROFIL" | "PROFIL_SANS_ACCES" | RaisonDroitsNonLus;
   profilId?: number;
+  /** Profils du compte (plusieurs cases cochées) */
+  profilIds?: number[];
   /** Nombre de droits « regie » lus sur le profil (PROFIL_SANS_ACCES) */
   nbDroits?: number;
   detail?: string;
@@ -104,16 +117,21 @@ export interface DiagnosticAcces {
 
 /** Diagnostic d'un compte client sans app.access ; null s'il a l'accès */
 export async function diagnosticAcces(req: Request): Promise<DiagnosticAcces | null> {
-  const profilId = (req as Request & { utilisateur?: { profilId?: number | null } }).utilisateur?.profilId ?? null;
+  const profils = profilsDuCompte(req);
+  const profilId = profils.length === 1 ? profils[0] : undefined;
+  const profilIds = profils.length > 1 ? profils : undefined;
   if (sansKeycloak()) {
     const cles = await clesAccordees(req);
-    return cles.includes("app.access") ? null : { code: "PROFIL_SANS_ACCES", profilId: profilId ?? undefined, nbDroits: cles.length, detail: "sans Keycloak : droits lus dans X-Dev-Droits" };
+    return cles.includes("app.access") ? null : { code: "PROFIL_SANS_ACCES", profilId, profilIds, nbDroits: cles.length, detail: "sans Keycloak : droits lus dans X-Dev-Droits" };
   }
-  if (!profilId) return { code: "SANS_PROFIL" };
-  const lecture = await lireDroitsDuProfil(profilId);
-  if (!lecture.droits) return { code: lecture.raison, profilId, detail: lecture.detail };
-  if (lecture.droits["app.access"] === true) return null;
-  return { code: "PROFIL_SANS_ACCES", profilId, nbDroits: Object.values(lecture.droits).filter(Boolean).length };
+  if (!profils.length) return { code: "SANS_PROFIL" };
+  const lectures = await Promise.all(profils.map((p) => lireDroitsDuProfil(p)));
+  const lus = lectures.filter((l) => l.droits);
+  // Aucun profil lisible : la raison du premier
+  if (!lus.length) return { code: lectures[0].raison!, profilId: profils[0], profilIds, detail: lectures[0].detail };
+  const droits = droitsPermisAuxClients(fusionDroits(lus.map((l) => l.droits)));
+  if (droits["app.access"] === true) return null;
+  return { code: "PROFIL_SANS_ACCES", profilId, profilIds, nbDroits: Object.values(droits).filter(Boolean).length };
 }
 
 /**
