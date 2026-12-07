@@ -7,6 +7,7 @@ import { requirePerm, libellesProfils, clesAccordees, diagnosticAcces } from "..
 import { utilisateurSuperAdmin } from "../lib/superAdmin.js";
 import { estCompteRegie } from "../middleware/auth.js";
 import { creerCompteClient } from "../comptes/comptesRegie.js";
+import { modifierIdentite } from "../lib/keycloakRegie.js";
 
 export const utilisateursRouter = Router();
 
@@ -30,6 +31,22 @@ utilisateursRouter.get(
       superAdmin: utilisateurSuperAdmin(u),
       ...(regie ? { entreprise, droits: await clesAccordees(req), diagnostic: await diagnosticAcces(req) } : {}),
     });
+  })
+);
+
+// PATCH /api/utilisateurs/moi — page « Mon compte » d'un client (retour de Seb du 05/12) : son prénom et son nom,
+// écrits dans Keycloak (realm « regie », que la Régie gère) puis ici. Jamais pour un salarié : son identité vient du Hub.
+const corpsMoi = z.object({ prenom: z.string().trim().min(1, "Le prénom est obligatoire.").max(80), nom: z.string().trim().min(1, "Le nom est obligatoire.").max(80) });
+utilisateursRouter.patch(
+  "/moi",
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    if (!estCompteRegie(req)) throw new HttpError(403, "IDENTITE_HUB", "Votre nom se change dans votre fiche du Hub Konitys.");
+    const d = corpsMoi.parse(req.body);
+    const u = await prisma.user.findUnique({ where: { id: req.utilisateur!.id }, select: { keycloakSub: true } });
+    if (!u?.keycloakSub) throw new HttpError(409, "COMPTE_NON_RELIE", "Compte pas encore relié à Keycloak : reconnectez-vous puis réessayez.");
+    await modifierIdentite(u.keycloakSub, d);
+    const maj = await prisma.user.update({ where: { id: req.utilisateur!.id }, data: { prenom: d.prenom, nom: d.nom }, select: { prenom: true, nom: true } });
+    res.json(maj);
   })
 );
 
