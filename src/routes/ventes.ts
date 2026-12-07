@@ -9,7 +9,8 @@ import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { ajouterAuxAgregats } from "../ingestion/agregats.js";
 import { sha256Payload } from "../ingestion/journal.js";
 import { urlPhoto } from "../lib/photos.js";
-import { apercusParBorneEtHeure, apercusSeances } from "../lib/apercusMedias.js";
+import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
+import { lienPageSouvenir } from "../config-evenement/generation.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente } from "../codes/codes.js";
 
@@ -156,6 +157,10 @@ ventesRouter.get(
     // Sans photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : séance retrouvée par le parcours, sinon par borne et heure
     const sansPhoto = ventes.filter((v) => v.statut !== "REMBOURSEE" && !(v.pikcloudUuid && apercus.get(v.pikcloudUuid)));
     const approches = peutVoirMedias ? await apercusParBorneEtHeure(sansPhoto) : new Map<bigint, never>();
+    // Toujours sans photo : pourquoi (affiché au survol de la case vide)
+    const raisons = peutVoirMedias
+      ? await raisonsSansPhoto(sansPhoto.filter((v) => !approches.get(v.id)?.vignette).map((v) => ({ ...v, borneIdentifiant: v.borne.identifiant })))
+      : new Map<bigint, string>();
     res.json({
       total,
       page: f.page,
@@ -176,6 +181,7 @@ ventesRouter.get(
         rembourseCents: derivees.reduce((s, r) => s + r.montantTtcCents, 0),
         rembourseHtCents: derivees.reduce((s, r) => s + r.montantHtCents, 0),
         photoUrl: (v.pikcloudUuid && apercus.get(v.pikcloudUuid)?.vignette) || approches.get(v.id)?.vignette || urlPhoto(v.pikcloudUuid),
+        raisonSansPhoto: raisons.get(v.id) ?? null,
         carteTest: v.test && v.carteFin ? (nomCarte.get(v.carteFin) ?? "Carte de test") : null,
         codesRemise: codes.get(v.id) ?? [],
       })),
@@ -234,6 +240,11 @@ ventesRouter.get(
     // Sans photo_uuid : le média de la même borne pris juste avant le paiement
     const media =
       parUuid ?? (peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([v])).get(v.id) ?? null) : null);
+    // Page souvenir de la séance (QR imprimé), comme sur la fiche d'un média (retour de Seb du 07/12)
+    const fiche = media ? await prisma.media.findUnique({ where: { uuid: media.uuid }, select: { codeEvent: true, photoUuid: true } }) : null;
+    const pageSouvenir = fiche?.photoUuid ? lienPageSouvenir(fiche.codeEvent, fiche.photoUuid) : null;
+    const raisonSansPhoto =
+      peutVoirMedias && !media?.vignette ? ((await raisonsSansPhoto([{ ...v, borneIdentifiant: v.borne.identifiant }])).get(v.id) ?? null) : null;
     res.json({
       ...v,
       id: v.id.toString(),
@@ -253,6 +264,8 @@ ventesRouter.get(
       photoUuid,
       photoUrl: media?.vignette ?? urlPhoto(photoUuid),
       media,
+      pageSouvenir,
+      raisonSansPhoto,
       carteTest: v.test ? (carteTest?.nom ?? "Carte de test") : null,
       codesUtilises: codesRemise,
     });

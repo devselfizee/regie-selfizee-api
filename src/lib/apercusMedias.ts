@@ -97,3 +97,43 @@ export async function apercusParBorneEtHeure(
   await Promise.all([...choix].map(async ([id, c]) => resultat.set(id, await versApercu(c.media, true))));
   return resultat;
 }
+
+/**
+ * Pourquoi une vente n'a pas de photo (retour de Seb du 07/12 : « à cause de quoi ? ») : média de la séance reçu mais pas
+ * encore téléchargé, en erreur ou supprimé ; sinon borne qui n'a jamais envoyé de photo à la Régie (PikCloud), ou plus
+ * depuis un moment ; sinon photo de cette séance pas reçue. Clé : id de la vente.
+ */
+export async function raisonsSansPhoto(
+  ventes: { id: bigint; borneId: number; borneIdentifiant: string; horodatage: Date; transactionIdModule: string; pikcloudUuid: string | null }[]
+): Promise<Map<bigint, string>> {
+  const resultat = new Map<bigint, string>();
+  if (!ventes.length) return resultat;
+  const seanceDe = await photoUuidsDesVentes(ventes);
+  const uuids = [...new Set(seanceDe.values())];
+  const [medias, dernieres] = await Promise.all([
+    uuids.length
+      ? prisma.media.findMany({ where: { photoUuid: { in: uuids } }, select: { photoUuid: true, mediaStatut: true, vignetteChemin: true }, orderBy: { id: "asc" } })
+      : Promise.resolve([]),
+    prisma.media.groupBy({ by: ["borneIdentifiant"], where: { borneIdentifiant: { in: [...new Set(ventes.map((v) => v.borneIdentifiant))] } }, _max: { datePhoto: true } }),
+  ]);
+  const derniere = new Map(dernieres.map((d) => [d.borneIdentifiant, d._max.datePhoto]));
+  const JOUR = 86_400_000;
+  for (const v of ventes) {
+    const u = seanceDe.get(v.id);
+    const m = u ? medias.filter((x) => x.photoUuid === u) : [];
+    let raison: string;
+    if (m.some((x) => x.mediaStatut === "A_TELECHARGER" || x.mediaStatut === "ABSENT")) raison = "Photo annoncée par PikCloud, téléchargement en cours";
+    else if (m.some((x) => x.mediaStatut === "ERREUR")) raison = "Photo reçue mais pas téléchargeable (voir la page Imports)";
+    else if (m.some((x) => x.mediaStatut === "PURGE")) raison = "Photo supprimée (durée de conservation dépassée)";
+    else if (m.length) raison = "Photo reçue sans vignette";
+    else {
+      const d = derniere.get(v.borneIdentifiant);
+      if (!d) raison = `La borne ${v.borneIdentifiant} n'a jamais envoyé de photo à la Régie (PikCloud) : événement non relié à la Régie ?`;
+      else if (d.getTime() < v.horodatage.getTime() - JOUR)
+        raison = `La borne ${v.borneIdentifiant} n'envoie plus ses photos à la Régie depuis le ${d.toLocaleDateString("fr-FR", { timeZone: "Europe/Paris" })}`;
+      else raison = "Photo de cette séance pas (encore) reçue de PikCloud";
+    }
+    resultat.set(v.id, raison);
+  }
+  return resultat;
+}

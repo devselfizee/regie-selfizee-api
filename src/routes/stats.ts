@@ -10,7 +10,7 @@ import { joursOuverts } from "../alertes/ouverture.js";
 import { disponibilite } from "../stats/disponibilite.js";
 import { apercusCadres, entonnoir, parcoursParTranche, photosPrisesParcours } from "../stats/parcours.js";
 import { userCan } from "../middleware/permissions.js";
-import { apercusParBorneEtHeure, apercusSeances } from "../lib/apercusMedias.js";
+import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
 import { urlPhoto } from "../lib/photos.js";
 import { privatisationsParLieu, seriePrivatisations, totauxPrivatisations } from "../stats/privatisations.js";
 
@@ -265,7 +265,23 @@ async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
   const approches = avecPhotos
     ? await apercusParBorneEtHeure(sansPhoto.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date, transactionIdModule: r.transaction_id_module as string })))
     : new Map<bigint, never>();
+  // Toujours sans photo : pourquoi (retour de Seb du 07/12 : « à cause de quoi ? »)
+  const raisons = avecPhotos
+    ? await raisonsSansPhoto(
+        sansPhoto
+          .filter((r) => !approches.get(BigInt(r.id as bigint))?.vignette)
+          .map((r) => ({
+            id: BigInt(r.id as bigint),
+            borneId: n(r.borne_id),
+            borneIdentifiant: r.identifiant as string,
+            horodatage: r.horodatage as Date,
+            transactionIdModule: r.transaction_id_module as string,
+            pikcloudUuid: (r.pikcloud_uuid as string | null) ?? null,
+          }))
+      )
+    : new Map<bigint, string>();
   return rows.map((r) => ({
+    raisonSansPhoto: raisons.get(BigInt(r.id as bigint)) ?? null,
     photoUrl:
       (r.pikcloud_uuid ? apercus.get(r.pikcloud_uuid as string)?.vignette : null) ||
       approches.get(BigInt(r.id as bigint))?.vignette ||
