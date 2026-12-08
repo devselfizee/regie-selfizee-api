@@ -146,23 +146,50 @@ const donnees = (d: z.infer<typeof corpsCarte>) => ({
 
 const uidValide = z.string().transform((v, ctx) => normaliserUid(v) ?? (ctx.addIssue({ code: "custom", message: "UID hexadécimal de 8, 14 ou 20 caractères" }), z.NEVER));
 
-// POST /api/cartes-lieu { uid, lieuId, effet, libelle?, soldeInitialCents?, plafond…, expireLe?, notes? }
+// Origine d'un crédit (avenant « gestion des cartes » du 07/12/2026, § 0 points 4 et 5) : sans elle, on ne sait pas si
+// 20 € de crédit ont été payés, et le CA serait faux. Obligatoire pour tout crédit, absente d'un retrait.
+const origine = z.enum(["VENDU", "OFFERT", "TEST"]);
+const MESSAGE_ORIGINE = "Indiquez l'origine du crédit : vendu, offert ou test.";
+
+export const corpsCreation = corpsCarte
+  .extend({ uid: uidValide, soldeInitialCents: z.number().int().min(0).max(1_000_000).optional(), origineSolde: origine.nullable().optional() })
+  .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
+
+export const corpsMouvement = z
+  .object({
+    montantCents: z.number().int().min(-1_000_000).max(1_000_000).refine((n) => n !== 0, "Montant non nul"),
+    origine: origine.nullable().optional(),
+    note: z.string().trim().max(500).nullable().optional(),
+  })
+  .refine((d) => d.montantCents < 0 || d.origine, { message: MESSAGE_ORIGINE, path: ["origine"] });
+
+/** Refus d'un UID déjà enregistré, quel que soit le lieu, avec le nom du lieu qui l'a (§ 0 point 1) */
+export const messageUidExistant = (enseigne: string | null | undefined) =>
+  enseigne ? `Cette carte est déjà enregistrée au lieu « ${enseigne} ».` : "Cette carte est déjà enregistrée.";
+
+// POST /api/cartes-lieu { uid, lieuId, effet, libelle?, soldeInitialCents?, origineSolde?, plafond…, expireLe?, notes? }
 cartesLieuRouter.post(
   "/",
   requirePerm("cartes_lieu.edit"),
   asynchrone<UtilisateurRequest>(async (req, res) => {
-    const d = corpsCarte.extend({ uid: uidValide, soldeInitialCents: z.number().int().min(0).max(1_000_000).optional() }).parse(req.body);
+    const d = corpsCreation.parse(req.body);
     await lieuExiste(d.lieuId);
     const solde = d.effet === "DEBITE" ? (d.soldeInitialCents ?? 0) : 0;
     try {
       const carte = await prisma.$transaction(async (db) => {
         const c = await db.carteLieu.create({ data: { ...donnees(d), uid: d.uid, soldeCents: solde, creeParId: req.utilisateur?.id ?? null } });
-        if (solde > 0) await db.mouvementCarteLieu.create({ data: { carteId: c.id, montantCents: solde, soldeApresCents: solde, note: "Solde initial", parId: req.utilisateur?.id ?? null } });
+        if (solde > 0)
+          await db.mouvementCarteLieu.create({
+            data: { carteId: c.id, montantCents: solde, soldeApresCents: solde, origine: d.origineSolde!, note: "Solde initial", parId: req.utilisateur?.id ?? null },
+          });
         return c;
       });
-      res.status(201).json({ id: carte.id });
+      res.status(201).json({ id: carte.id, uid: carte.uid });
     } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") throw new HttpError(409, "UID_EXISTANT", "Cette carte est déjà enregistrée.");
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+        const existante = await prisma.carteLieu.findUnique({ where: { uid: d.uid }, select: { lieu: { select: { enseigne: true } } } });
+        throw new HttpError(409, "UID_EXISTANT", messageUidExistant(existante?.lieu.enseigne));
+      }
       throw e;
     }
   })
@@ -227,7 +254,7 @@ cartesLieuRouter.get(
           .filter((v) => v.borneId === u.borneId && v.carteUtilisationId === u.utilisationId)
           .map((v) => ({ id: String(v.id), transactionIdModule: v.transactionIdModule, statut: v.statut, montantTtcCents: v.montantTtcCents })),
       })),
-      mouvements: mouvements.map((m) => ({ id: m.id, le: m.createdAt, montantCents: m.montantCents, soldeApresCents: m.soldeApresCents, note: m.note, par: m.par })),
+      mouvements: mouvements.map((m) => ({ id: m.id, le: m.createdAt, montantCents: m.montantCents, soldeApresCents: m.soldeApresCents, origine: m.origine, note: m.note, par: m.par })),
     });
   })
 );
@@ -249,15 +276,13 @@ cartesLieuRouter.patch(
   })
 );
 
-// POST /api/cartes-lieu/:id/mouvement { montantCents (signé), note } — crédit (rechargement) ou retrait
+// POST /api/cartes-lieu/:id/mouvement { montantCents (signé), origine (crédit), note } — crédit (rechargement) ou retrait
 cartesLieuRouter.post(
   "/:id/mouvement",
   requirePerm("cartes_lieu.edit"),
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const id = z.coerce.number().int().parse(req.params.id);
-    const d = z
-      .object({ montantCents: z.number().int().min(-1_000_000).max(1_000_000).refine((n) => n !== 0, "Montant non nul"), note: z.string().trim().max(500).nullable().optional() })
-      .parse(req.body);
+    const d = corpsMouvement.parse(req.body);
     const solde = await prisma.$transaction(async (db) => {
       const [verrou] = await db.$queryRaw<{ id: number }[]>`SELECT id FROM cartes_lieu WHERE id = ${id} FOR UPDATE`;
       if (!verrou) throw new HttpError(404, "INTROUVABLE");
@@ -266,7 +291,7 @@ cartesLieuRouter.post(
       const apres = c.soldeCents + d.montantCents;
       if (apres < 0) throw new HttpError(400, "SOLDE_NEGATIF", "Le retrait dépasse le solde de la carte.");
       await db.carteLieu.update({ where: { id }, data: { soldeCents: apres } });
-      await db.mouvementCarteLieu.create({ data: { carteId: id, montantCents: d.montantCents, soldeApresCents: apres, note: d.note || null, parId: req.utilisateur?.id ?? null } });
+      await db.mouvementCarteLieu.create({ data: { carteId: id, montantCents: d.montantCents, soldeApresCents: apres, origine: d.montantCents > 0 ? d.origine! : null, note: d.note || null, parId: req.utilisateur?.id ?? null } });
       return apres;
     });
     res.json({ soldeCents: solde });

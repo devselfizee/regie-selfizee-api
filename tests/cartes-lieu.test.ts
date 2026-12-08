@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { annulationHorsDelai, deciderCarte, finUid, LIMITE_REFUS_MINUTE, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
+import { corpsCreation, corpsMouvement, messageUidExistant } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
@@ -133,5 +134,27 @@ describe("vente payée par une carte du lieu", () => {
     expect(validerLotTransactions(lot)).toBe(true);
     lot.transactions[0].carte_utilisation_id = "";
     expect(validerLotTransactions(lot)).toBe(false);
+  });
+});
+
+// Avenant « gestion des cartes » du 07/12/2026, § 0 points 1, 4 et 5
+describe("enregistrement et crédit d'une carte", () => {
+  const base = { uid: "04:a1:b2:c3", lieuId: 7, effet: "DEBITE" };
+  it("origine obligatoire pour un solde de départ non nul", () => {
+    expect(corpsCreation.safeParse({ ...base, soldeInitialCents: 2000 }).success).toBe(false);
+    expect(corpsCreation.safeParse({ ...base, soldeInitialCents: 2000, origineSolde: "VENDU" }).success).toBe(true);
+    expect(corpsCreation.safeParse({ ...base, soldeInitialCents: 0 }).success).toBe(true);
+    expect(corpsCreation.safeParse({ ...base, effet: "OFFERT", soldeInitialCents: 2000 }).success).toBe(true);
+    expect(corpsCreation.safeParse({ ...base, soldeInitialCents: 2000, origineSolde: "PAYE" }).success).toBe(false);
+  });
+  it("UID normalisé à l'enregistrement", () => expect(corpsCreation.parse(base).uid).toBe("04A1B2C3"));
+  it("origine obligatoire pour un crédit, pas pour un retrait", () => {
+    expect(corpsMouvement.safeParse({ montantCents: 1000 }).success).toBe(false);
+    expect(corpsMouvement.safeParse({ montantCents: 1000, origine: "OFFERT" }).success).toBe(true);
+    expect(corpsMouvement.safeParse({ montantCents: -500 }).success).toBe(true);
+  });
+  it("un doublon nomme le lieu qui a déjà la carte", () => {
+    expect(messageUidExistant("Bowling du Lac")).toBe("Cette carte est déjà enregistrée au lieu « Bowling du Lac ».");
+    expect(messageUidExistant(null)).toBe("Cette carte est déjà enregistrée.");
   });
 });

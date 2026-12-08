@@ -1998,6 +1998,15 @@ enum EffetCarteLieu {
   OFFERT
 }
 
+// Origine d'un crédit de carte (avenant « gestion des cartes » du 07/12/2026, § 0 points 4 et 5) : VENDU entre dans le
+// CA (facturé au lieu), OFFERT et TEST n'y entrent pas. Obligatoire pour tout crédit (solde de départ, recharge) ; vide
+// pour un retrait et pour les crédits saisis avant le 08/12/2026.
+enum OrigineCreditCarte {
+  VENDU
+  OFFERT
+  TEST
+}
+
 model CarteLieu {
   id                 Int            @id @default(autoincrement())
   // UID rendu par le terminal, hexadécimal majuscule (8 caractères pour 4 octets, 14 pour 7)
@@ -2073,6 +2082,7 @@ model MouvementCarteLieu {
   // Signé : positif = crédit, négatif = retrait
   montantCents    Int      @map("montant_cents")
   soldeApresCents Int      @map("solde_apres_cents")
+  origine         OrigineCreditCarte?
   note            String?
   parId           Int?     @map("par_id")
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
