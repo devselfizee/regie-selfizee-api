@@ -541,6 +541,38 @@ describe("galerie : créneau booth", () => {
     expect(appels).toHaveLength(0);
   });
 
+  // C260 (08/12/2026) : la borne envoie un UUID de 32 hexadécimaux sans tirets, que Booth garde ainsi ; la Régie le garde
+  // avec tirets (forme canonique). Avec tirets, Booth répond 404 : la case « ? » restait affichée.
+  it("UUID de 32 caractères : adresses de Booth sans tirets, comparaisons sous la forme de la Régie", async () => {
+    const compact = "25895771d5874da9a0dd8ef131153e88";
+    const autre = "0f8c1c2e5b7a4c1e9d2a3f4b5c6d7e8f";
+    const photos = [photoBooth(compact, "S12", "2026-11-05 23:00:20"), photoBooth(autre, "S12", "2026-11-05 23:10:20")];
+
+    // photo_uuid envoyé par la borne, enregistré avec tirets dans la vente et le parcours
+    const envoye = await seanceSansUuid("BTH008", "2026-11-05T22:00:00Z", 60);
+    await prisma.parcours.updateMany({ where: { parcoursId: envoye.parcoursId }, data: { photoUuid: "25895771-d587-4da9-a0dd-8ef131153e88" } });
+    await prisma.transaction.updateMany({ where: { transactionIdModule: `${envoye.parcoursId}-1` }, data: { pikcloudUuid: "25895771-d587-4da9-a0dd-8ef131153e88" } });
+    reponseBooth({ total: 0, page: 1, par_page: 100, photos: [] });
+    expect((await admin.get(`/api/ventes/${envoye.venteId}`).expect(200)).body).toMatchObject({
+      photoBooth: true, photoUrl: `https://booth.exemple.fr/p-vignette/LIBM/${compact}`, lienBooth: `https://booth.exemple.fr/p/LIBM/${compact}`,
+    });
+    expect(appels).toHaveLength(0);
+
+    // Retrouvé chez Booth par l'heure (sans tirets) : écrit avec tirets dans le parcours, adresse sans tirets
+    const retrouve = await seanceSansUuid("BTH009", "2026-11-05T22:10:00Z", 60);
+    reponseBooth({ total: 2, page: 1, par_page: 100, photos });
+    expect((await admin.get(`/api/ventes/${retrouve.venteId}`).expect(200)).body.photoUrl).toBe(`https://booth.exemple.fr/p-vignette/LIBM/${autre}`);
+    expect((await prisma.parcours.findFirstOrThrow({ where: { parcoursId: retrouve.parcoursId } })).photoUuid).toBe("0f8c1c2e-5b7a-4c1e-9d2a-3f4b5c6d7e8f");
+
+    // Galerie : les photos de Booth (sans tirets) retrouvent leurs ventes
+    reponseBooth({ total: 2, page: 1, par_page: 48, photos });
+    const g = (await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(200)).body;
+    expect(g.photos.map((p: { uuid: string; vendue: boolean; lienBooth: string }) => [p.uuid, p.vendue, p.lienBooth])).toEqual([
+      [compact, true, `https://booth.exemple.fr/p/LIBM/${compact}`],
+      [autre, true, `https://booth.exemple.fr/p/LIBM/${autre}`],
+    ]);
+  });
+
   it("galerie : une photo relie la séance sans photo_uuid de sa vente, marquée vendue", async () => {
     const v = await seanceSansUuid("BTH006", "2026-11-05T21:50:00Z", 60);
     const uuid = "d7e8".repeat(16);

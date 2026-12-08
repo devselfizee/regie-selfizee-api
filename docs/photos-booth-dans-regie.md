@@ -254,6 +254,17 @@ réception, un UUID est ramené à sa forme canonique et une empreinte est gard�
 une vente ou un parcours avec une empreinte aurait été refusé en entier. Quand la borne enverra le `photo_uuid`, la
 recherche chez Booth ne servira plus.
 
+**Tirets (08/12) :** la C260 (événement 9KDM) envoie un UUID de 32 hexadécimaux sans tirets ; Booth le garde ainsi,
+la Régie le garde avec tirets (forme canonique). L'adresse avec tirets répondait 404 : « Photo pas trouvée chez
+Booth » alors que la photo y était. Booth n'a aucun identifiant avec tiret (vérifié sur 680 photos : 32 ou 64
+hexadécimaux). D'où deux formes, dans `lib/photosBooth.ts` :
+- **adresses de Booth** (vignette, page) : sans tirets ;
+- **comparaisons dans la Régie** (photos vendues, recherche par l'heure) : un identifiant venu de Booth est ramené à la
+  forme de la Régie avant d'être comparé ou écrit dans le parcours.
+
+Les parcours reçus avant le 07/12, dont le `photo_uuid` était gardé tel quel, sont ramenés à la même forme
+(migration `20261208100000_parcours_photo_uuid_forme`) ; la valeur d'origine reste dans `parcours.brut`.
+
 **Galerie :** nouvelle route `GET /api/lieux/:id/medias/booth/:bid?du=&au=&page=` (`src/routes/medias.ts`, logique dans
 `src/lib/photosBooth.ts`). Le résumé de la galerie (`/api/lieux/:id/medias/resume`) liste aussi les créneaux booth du
 lieu (`booth`), pour le sélecteur.
