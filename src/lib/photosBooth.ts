@@ -19,17 +19,13 @@ import { identifiantSeance } from "../synchro-pikcloud/json-seance.js";
 // Caractères acceptés par Booth dans ses adresses publiques (au-delà : 404 chez lui, autant ne rien construire)
 const CODE = /^[A-Za-z0-9]{1,16}$/;
 const UUID = /^[A-Za-z0-9-]{1,100}$/;
-const UUID_CANONIQUE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Deux formes d'un même photo_uuid. La Régie ramène un UUID à sa forme canonique (avec tirets, en minuscules), comme
- * medias.photo_uuid et transactions.pikcloud_uuid, pour que la même photo se retrouve quelle que soit la forme reçue.
- * Booth le garde tel que la borne l'envoie, sans tirets : 32 ou 64 hexadécimaux (vérifié le 08/12 sur 680 photos,
- * aucune avec tiret ; la forme avec tirets répond 404). formeBooth sert aux adresses de Booth, formeRegie à comparer
- * un identifiant venu de Booth avec ceux de la Régie.
+ * photo_uuid sous la forme de la Régie : minuscules, sans tirets (identifiantSeance). C'est aussi celle de Booth, qui le
+ * garde tel que la borne l'envoie : 32 ou 64 hexadécimaux, jamais de tiret (vérifié le 08/12 sur 680 photos ; une
+ * adresse avec tirets répond 404). Sert aux adresses de Booth et à comparer ses identifiants avec ceux de la Régie.
  */
-const formeBooth = (u: string) => (UUID_CANONIQUE.test(u) ? u.replace(/-/g, "").toLowerCase() : u);
-const formeRegie = (u: string) => identifiantSeance(u) ?? u;
+const forme = (u: string) => identifiantSeance(u) ?? u;
 
 /** Séance d'un événement booth : son code et le photo_uuid de sa photo chez Booth (null : pas trouvée) */
 export interface SeanceBooth {
@@ -45,7 +41,7 @@ export function racineBooth(): string | null {
 
 function adresse(chemin: string, s: SeanceBooth): string | null {
   const r = racineBooth();
-  return r && s.photoUuid && CODE.test(s.code) && UUID.test(s.photoUuid) ? `${r}/${chemin}/${s.code}/${formeBooth(s.photoUuid)}` : null;
+  return r && s.photoUuid && CODE.test(s.code) && UUID.test(s.photoUuid) ? `${r}/${chemin}/${s.code}/${forme(s.photoUuid)}` : null;
 }
 
 /** Vignette de la photo chez Booth, pour une balise img (302 vers l'image, 404 si absente ou supprimée) */
@@ -149,7 +145,7 @@ function photosDesSeances(parcours: (ParcoursSeance & { borne: string })[], phot
     if (!p) continue;
     const video = ph.type_media === "video";
     const c = choisies.get(cle(p));
-    if (!c || (c.video && !video) || (c.video === video && t < c.t)) choisies.set(cle(p), { uuid: formeRegie(ph.uuid), video, t });
+    if (!c || (c.video && !video) || (c.video === video && t < c.t)) choisies.set(cle(p), { uuid: forme(ph.uuid), video, t });
   }
   return new Map([...choisies].map(([k, c]) => [k, c.uuid]));
 }
@@ -333,8 +329,8 @@ export async function photosCreneauBooth(
   const liste = await listePhotosBooth({ code: c.code, bornes, du, au, page: f.page, parPage: PAR_PAGE_BOOTH });
   // Séances dont la borne n'a pas envoyé le photo_uuid : reliées ici par l'heure, avant de chercher leurs ventes
   await lierPhotosAuxParcours(c.code, liste.photos);
-  // Identifiants de Booth (sans tirets) comparés sous la forme de la Régie
-  const uuids = liste.photos.map((p) => p.uuid).filter((u): u is string => !!u).map(formeRegie);
+  // Identifiants de Booth comparés sous la forme de la Régie
+  const uuids = liste.photos.map((p) => p.uuid).filter((u): u is string => !!u).map(forme);
   const vendues = new Set(uuids.length ? (await ventesDesSeances(uuids, { ...VENTE_REELLE, lieuId })).map((v) => v.photoUuid) : []);
   return {
     total: liste.total,
@@ -352,7 +348,7 @@ export async function photosCreneauBooth(
       urlVignette: p.url_vignette,
       nbTirages: p.count_print,
       test: p.test,
-      vendue: !!p.uuid && vendues.has(formeRegie(p.uuid)),
+      vendue: !!p.uuid && vendues.has(forme(p.uuid)),
       lienBooth: p.uuid ? lienBooth({ code: c.code, photoUuid: p.uuid }) : null,
     })),
   };

@@ -78,7 +78,7 @@ describe("avenant n° 2 : renvoi d'une vente déjà reçue", () => {
       referenceMonetique: "468123",
       referenceSequence: "000001",
       carteFin: "9526",
-      pikcloudUuid: "3f4b5c6d-7e8f-4c1e-9d2a-0f8c1c2e5b7a", // forme canonique, comme medias.photo_uuid
+      pikcloudUuid: "3f4b5c6d7e8f4c1e9d2a0f8c1c2e5b7a", // minuscules, sans tirets, comme medias.photo_uuid
     });
   });
   it("simple doublon quand rien de nouveau", () => {

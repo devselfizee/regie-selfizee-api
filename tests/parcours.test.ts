@@ -75,15 +75,15 @@ describe("parcours invité", () => {
   });
 
   // Logiciel 2.0 de la borne : photo_uuid en empreinte de 64 hexadécimaux (événements booth, 07/12/2026)
-  it("photo_uuid : empreinte de 64 hexadécimaux acceptée (parcours et ventes), en minuscules ; UUID ramené à sa forme canonique", async () => {
+  it("photo_uuid : empreinte de 64 hexadécimaux acceptée (parcours et ventes), en minuscules ; UUID gardé sans tirets", async () => {
     const empreinte = "B8F649FA".repeat(8);
     const sansTirets = "0F8C1C2E5B7A4C1E9D2A3F4B5C6D7E8F";
-    const canonique = "0f8c1c2e-5b7a-4c1e-9d2a-3f4b5c6d7e8f";
+    const compact = "0f8c1c2e5b7a4c1e9d2a3f4b5c6d7e8f";
     const a = seance("AAAAAA", { cadre: h("10") }, { photo_uuid: empreinte });
     const b = seance("BBBBBB", { cadre: h("10") }, { photo_uuid: sansTirets });
     expect((await envoyer([a, b]).expect(200)).body).toMatchObject({ crees: 2, rejetees: 0 });
     const parcours = await prisma.parcours.findMany({ orderBy: { parcoursId: "asc" }, select: { photoUuid: true } });
-    expect(parcours.map((p) => p.photoUuid)).toEqual([empreinte.toLowerCase(), canonique]);
+    expect(parcours.map((p) => p.photoUuid)).toEqual([empreinte.toLowerCase(), compact]);
 
     const vente = (seance: string, pikcloud_uuid: string) => ({
       transaction_id: `S513-20261022-${seance}-1`, horodatage: h("11"), montant_ttc_centimes: 350, devise: "EUR", statut: "accepte",
@@ -94,7 +94,7 @@ describe("parcours invité", () => {
       .expect(200);
     expect(r.body).toMatchObject({ creees: 2, rejetees: 0 });
     const ventes = await prisma.transaction.findMany({ orderBy: { transactionIdModule: "asc" }, select: { pikcloudUuid: true } });
-    expect(ventes.map((v) => v.pikcloudUuid)).toEqual([empreinte.toLowerCase(), canonique]);
+    expect(ventes.map((v) => v.pikcloudUuid)).toEqual([empreinte.toLowerCase(), compact]);
   });
 
   it("entonnoir : une étape non atteinte ne compte pas", async () => {

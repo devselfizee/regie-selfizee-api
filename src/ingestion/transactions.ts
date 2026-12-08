@@ -314,7 +314,7 @@ export async function ingererLotTransactions(
         encaissement: c.t.encaissement ? (c.t.encaissement.toUpperCase() as Encaissement) : null,
         motif: c.t.motif ? (c.t.motif.toUpperCase() as MotifStatut) : null,
         gratuite: c.t.gratuite ? (c.t.gratuite.toUpperCase() as Gratuite) : null,
-        // UUID ramené à sa forme canonique, empreinte de 64 hexadécimaux (logiciel 2.0) gardée en minuscules : même clé que medias.photo_uuid
+        // Forme de la Régie (minuscules, sans tirets), comme la borne l'écrit dans le QR : même clé que medias.photo_uuid
         pikcloudUuid: identifiantSeance(c.t.pikcloud_uuid),
         carteFin: c.t.carte_derniers_chiffres ?? c.t.carte_fin ?? null,
         codeRemise: c.t.code_remise ? normaliserCode(c.t.code_remise) : null,

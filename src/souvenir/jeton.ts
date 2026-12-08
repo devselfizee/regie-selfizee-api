@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { uuidCanonique } from "../synchro-pikcloud/json-seance.js";
+import { identifiantSeance } from "../synchro-pikcloud/json-seance.js";
 
 // Jeton de la page souvenir (CDC § 3) : code d'événement + photo_uuid de la séance. Format retenu :
 // `<CODE>-<photo_uuid en 32 hexadécimaux>` (RA7K-3f9a…). On accepte aussi le code collé à l'uuid, et
@@ -11,7 +11,7 @@ const CODE = /^[A-Z0-9]{3,8}$/;
 
 export interface JetonSouvenir {
   code: string;
-  /** photo_uuid canonique (avec tirets, minuscules), comme dans medias.photo_uuid */
+  /** photo_uuid sous la forme de la Régie (minuscules, sans tirets), comme dans medias.photo_uuid */
   photoUuid: string;
 }
 
@@ -27,7 +27,7 @@ export function lireJeton(brut: string): JetonSouvenir | null {
   // L'uuid est à la fin : 36 caractères avec tirets, sinon 32 hexadécimaux
   for (const n of [36, 32]) {
     if (t.length <= n) continue;
-    const photoUuid = uuidCanonique(t.slice(-n));
+    const photoUuid = identifiantSeance(t.slice(-n));
     if (!photoUuid || (n === 36 && t.slice(-n).split("-").length !== 5)) continue;
     const code = t.slice(0, -n).replace(/-$/, "").toUpperCase();
     if (CODE.test(code)) return { code, photoUuid };

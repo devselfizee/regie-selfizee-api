@@ -181,9 +181,8 @@ vi.mock("../src/lib/prisma.js", () => {
 const { creerApp } = await import("../src/app.js");
 const app = creerApp();
 const SECRET = "secret-de-test";
-const UUID = "3f9ac0e1b27d4c58a6e90d14b7c2f581";
+const UUID = "3f9ac0e1b27d4c58a6e90d14b7c2f581"; // forme de la Régie : minuscules, sans tirets (08/12/2026)
 const TOKEN = `RA7K-${UUID}`;
-const UUID_CANON = "3f9ac0e1-b27d-4c58-a6e9-0d14b7c2f581";
 const srv = {
   post: (url: string, corps?: object) => request(app).post(`/souvenir/v1${url}`).set("X-Souvenir-Token", SECRET).send(corps ?? {}),
   get: (url: string) => request(app).get(`/souvenir/v1${url}`).set("X-Souvenir-Token", SECRET),
@@ -192,7 +191,7 @@ const TEXTES = ["C'est bien moi sur la photo.", "Les bons plans de La Ruche. Soi
 const corps = (email: string, o: Partial<{ optinLieu: boolean; ip: string }> = {}) => ({
   email, prenom: "Lou", estMoi: true, optinLieu: o.optinLieu ?? false, optinSelfizee: false, textes: TEXTES, ip: o.ip ?? "10.0.0.0", userAgent: "Test",
 });
-const photoArrivee = () => b.medias.push({ id: 1, lieuId: 7, codeEvent: "RA7K", photoUuid: UUID_CANON, test: false, mediaStatut: "TELECHARGE", mediaChemin: "00/x.jpg", dateSave: new Date(), datePhoto: null, createdAt: new Date() });
+const photoArrivee = () => b.medias.push({ id: 1, lieuId: 7, codeEvent: "RA7K", photoUuid: UUID, test: false, mediaStatut: "TELECHARGE", mediaChemin: "00/x.jpg", dateSave: new Date(), datePhoto: null, createdAt: new Date() });
 
 beforeEach(() => {
   process.env.SOUVENIR_API_SECRET = SECRET;
@@ -316,7 +315,7 @@ describe("lien « Toutes tes photos »", () => {
 describe("journal de la page", () => {
   it("garde l'événement, la séance et le lieu, jamais de donnée personnelle", async () => {
     await srv.post("/journal", { evenement: "page_view", token: TOKEN, details: { email: "a@exemple.fr", index: 2 } }).expect(204);
-    expect(b.journal[0]).toMatchObject({ evenement: "page_view", codeEvent: "RA7K", photoUuid: UUID_CANON, lieuId: 7, details: { index: 2 } });
+    expect(b.journal[0]).toMatchObject({ evenement: "page_view", codeEvent: "RA7K", photoUuid: UUID, lieuId: 7, details: { index: 2 } });
     await srv.post("/journal", { evenement: "piratage", token: TOKEN }).expect(400);
   });
 });
@@ -372,7 +371,7 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
     process.env.SOUVENIR_PAGE_URL = "https://souvenir.test";
     process.env.MAILJET_WEBHOOK_SECRET = "cle-webhook";
   };
-  const gifArrive = () => b.medias.push({ id: 2, lieuId: 7, codeEvent: "RA7K", photoUuid: UUID_CANON, test: false, mediaStatut: "TELECHARGE", mediaChemin: "00/x.gif", dateSave: new Date(), datePhoto: null, createdAt: new Date() });
+  const gifArrive = () => b.medias.push({ id: 2, lieuId: 7, codeEvent: "RA7K", photoUuid: UUID, test: false, mediaStatut: "TELECHARGE", mediaChemin: "00/x.gif", dateSave: new Date(), datePhoto: null, createdAt: new Date() });
   const sansEsperluettes = (u: string) => u.replace(/&amp;/g, "&");
 
   it("expéditeur : SENDER_SELFIZEE, adresse seule ou « Nom <adresse> »", () => {

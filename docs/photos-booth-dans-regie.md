@@ -4,9 +4,9 @@
 > leur chemin : la borne, PikCloud et le contrat des bornes restent tels quels.
 >
 > **État :**
-> - **Booth :** codé et testé en local le 07/12, pas encore en prod (fiche de mise en prod n° 14). Ce qu'il expose
->   vraiment est décrit en 3.7.
-> - **Régie :** codée (section 4), pas encore poussée.
+> - **Booth :** en prod depuis le 07/12. Ce qu'il expose vraiment est décrit en 3.7.
+> - **Régie :** en place (section 4), poussée les 07/12 et 08/12. `photo_uuid` gardé sans tirets partout depuis le
+>   08/12.
 
 ## 1. Le problème
 
@@ -250,20 +250,34 @@ la liste de Booth (route 3.4, secret) :
 **Format du photo_uuid (07/12) :** le logiciel 2.0 génère une empreinte de 64 hexadécimaux. Les schémas des ventes
 (`pikcloud_uuid`) et des parcours (`photo_uuid`) l'acceptent désormais, en plus de l'UUID avec ou sans tirets ;
 `transactions.pikcloud_uuid` passe en texte (64 caractères au plus), comme `medias.photo_uuid` le 16/11. À la
-réception, un UUID est ramené à sa forme canonique et une empreinte est gardée en minuscules : même clé partout. Avant,
+réception, l'identifiant est gardé en minuscules, sans tirets (voir « Tirets » ci-dessous) : même clé partout. Avant,
 une vente ou un parcours avec une empreinte aurait été refusé en entier. Quand la borne enverra le `photo_uuid`, la
 recherche chez Booth ne servira plus.
 
 **Tirets (08/12) :** la C260 (événement 9KDM) envoie un UUID de 32 hexadécimaux sans tirets ; Booth le garde ainsi,
-la Régie le garde avec tirets (forme canonique). L'adresse avec tirets répondait 404 : « Photo pas trouvée chez
+la Régie le gardait avec tirets (forme canonique). L'adresse avec tirets répondait 404 : « Photo pas trouvée chez
 Booth » alors que la photo y était. Booth n'a aucun identifiant avec tiret (vérifié sur 680 photos : 32 ou 64
-hexadécimaux). D'où deux formes, dans `lib/photosBooth.ts` :
-- **adresses de Booth** (vignette, page) : sans tirets ;
-- **comparaisons dans la Régie** (photos vendues, recherche par l'heure) : un identifiant venu de Booth est ramené à la
-  forme de la Régie avant d'être comparé ou écrit dans le parcours.
+hexadécimaux).
 
-Les parcours reçus avant le 07/12, dont le `photo_uuid` était gardé tel quel, sont ramenés à la même forme
-(migration `20261208100000_parcours_photo_uuid_forme`) ; la valeur d'origine reste dans `parcours.brut`.
+Décision du 08/12 : **la Régie garde le `photo_uuid` sans tirets, partout**, comme la borne (journal, QR imprimé),
+PikCloud et Booth. La valeur en base est celle qu'on lit dans le journal de la borne ou chez Booth.
+- **Réception** (`identifiantSeance`, `src/synchro-pikcloud/json-seance.ts`) : 32 ou 64 hexadécimaux en minuscules.
+  Un UUID reçu avec tirets perd ses tirets ; une empreinte de 64 passe en minuscules.
+- **Page souvenir** (`src/souvenir/jeton.ts`) : le jeton est lu avec ou sans tirets. Les liens déjà envoyés (mails,
+  QR) restent valables ; rien à changer côté page-souvenir, qui ne fait que transmettre le jeton.
+- **Booth** (`lib/photosBooth.ts`) : adresses (vignette, page) et comparaisons (photos vendues, recherche par
+  l'heure) prennent la même forme.
+- **Base** : migration `20261208150000_photo_uuid_sans_tirets`, qui convertit les cinq colonnes :
+  - `transactions.pikcloud_uuid` ;
+  - `parcours.photo_uuid` ;
+  - `medias.photo_uuid` ;
+  - `souvenir_inscriptions.photo_uuid` ;
+  - `souvenir_journal.photo_uuid`.
+
+  Toute autre valeur est laissée telle quelle. Une inscription qui ferait doublon avec une autre de la même adresse
+  est laissée telle quelle, pour ne pas heurter la contrainte d'unicité. Elle passe après
+  `20261208100000_parcours_photo_uuid_forme`, qui avait d'abord ramené les anciens parcours à la forme avec tirets. La
+  valeur d'origine des parcours reste dans `parcours.brut`.
 
 **Galerie :** nouvelle route `GET /api/lieux/:id/medias/booth/:bid?du=&au=&page=` (`src/routes/medias.ts`, logique dans
 `src/lib/photosBooth.ts`). Le résumé de la galerie (`/api/lieux/:id/medias/resume`) liste aussi les créneaux booth du

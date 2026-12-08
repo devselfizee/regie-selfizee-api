@@ -48,11 +48,14 @@ const app = creerApp();
 const SECRET = "secret-de-test-souvenir";
 const serveur = (url: string) => request(app).get(url).set("X-Souvenir-Token", SECRET);
 
-const UUID = "3f9ac0e1-b27d-4c58-a6e9-0d14b7c2f581";
-const UUID_ATTENTE = "c27e9a4f-1d8b-4e06-a3f5-b7d29e1c8a40";
-const UUID_VIEUX = "5d0e8c3a-9f2b-4716-b8e4-a1c7d6f39b25";
-const UUID_TEST = "a6c93e1f-5b0d-4a72-88e1-f4b9d2a7e036";
-const jeton = (u: string) => `RA7K-${u.replace(/-/g, "")}`;
+// photo_uuid sous la forme de la Régie (minuscules, sans tirets, 08/12/2026) ; avecTirets : la forme d'un UUID qu'une
+// borne pourrait écrire dans le QR, ou d'un lien envoyé avant le 08/12
+const UUID = "3f9ac0e1b27d4c58a6e90d14b7c2f581";
+const UUID_ATTENTE = "c27e9a4f1d8b4e06a3f5b7d29e1c8a40";
+const UUID_VIEUX = "5d0e8c3a9f2b4716b8e4a1c7d6f39b25";
+const UUID_TEST = "a6c93e1f5b0d4a7288e1f4b9d2a7e036";
+const avecTirets = (u: string) => `${u.slice(0, 8)}-${u.slice(8, 12)}-${u.slice(12, 16)}-${u.slice(16, 20)}-${u.slice(20)}`;
+const jeton = (u: string) => `RA7K-${u}`;
 
 let dossier: string;
 let photo: Buffer;
@@ -109,11 +112,12 @@ describe("jeton de la page souvenir", () => {
   it("lit le code et le photo_uuid, avec ou sans tiret, uuid avec ou sans tirets", () => {
     const attendu = { code: "RA7K", photoUuid: UUID };
     expect(lireJeton(jeton(UUID))).toEqual(attendu);
-    expect(lireJeton(`RA7K${UUID.replace(/-/g, "")}`)).toEqual(attendu);
-    expect(lireJeton(`ra7k-${UUID.toUpperCase()}`)).toEqual(attendu);
+    expect(lireJeton(`RA7K${UUID}`)).toEqual(attendu);
+    expect(lireJeton(`RA7K-${avecTirets(UUID)}`)).toEqual(attendu); // lien envoyé avant le 08/12, ou QR avec tirets
+    expect(lireJeton(`ra7k-${avecTirets(UUID).toUpperCase()}`)).toEqual(attendu);
     expect(lireJeton("RA7K-pas-un-uuid")).toBeNull();
-    expect(lireJeton(UUID.replace(/-/g, ""))).toBeNull(); // sans code
-    expect(lireJeton(`R/../-${UUID}`)).toBeNull();
+    expect(lireJeton(UUID)).toBeNull(); // sans code
+    expect(lireJeton(`R/../-${avecTirets(UUID)}`)).toBeNull();
     expect(ecrireJeton("RA7K", UUID)).toBe(jeton(UUID));
   });
 });
@@ -190,7 +194,7 @@ describe("GET /souvenir/v1/seances/:token", () => {
     expect((await serveur(`/souvenir/v1/seances/${jeton(UUID_ATTENTE)}`).expect(200)).body).toMatchObject({ etat: "en-attente", visuels: [] });
     expect((await serveur(`/souvenir/v1/seances/RA7K-${"ab".repeat(16)}`).expect(200)).body).toMatchObject({ etat: "en-attente", visuels: [] });
     expect((await serveur(`/souvenir/v1/seances/${jeton(UUID_VIEUX)}`).expect(200)).body).toMatchObject({ etat: "expiree", visuels: [] });
-    await serveur(`/souvenir/v1/seances/RZZZ-${UUID.replace(/-/g, "")}`).expect(404);
+    await serveur(`/souvenir/v1/seances/RZZZ-${UUID}`).expect(404);
     await serveur("/souvenir/v1/seances/n-importe-quoi").expect(404);
   });
 

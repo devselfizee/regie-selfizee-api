@@ -692,7 +692,7 @@ model Transaction {
   encaissement       Encaissement? // schéma 1.1, ventes acceptées
   motif              MotifStatut? // schéma 1.1 : précise annulé / expiré / refusé
   gratuite           Gratuite? // schéma 1.1 : séance à 0 €
-  pikcloudUuid       String?       @map("pikcloud_uuid") @db.VarChar(64) // photo côté PikCloud (photo_uuid) : UUID canonique ou empreinte de 64 hexadécimaux (logiciel 2.0)
+  pikcloudUuid       String?       @map("pikcloud_uuid") @db.VarChar(64) // photo côté PikCloud (photo_uuid) : 32 ou 64 hexadécimaux en minuscules, sans tirets (identifiantSeance)
   // 4 derniers chiffres de la carte (ticket du terminal), pour une réclamation ou un relevé ; admin seulement
   carteFin           String?       @map("carte_fin") @db.Char(4)
   // Code de remise saisi sur la borne pour cette vente (retour de Sébastien du 13/11), normalisé ; pas de clé

@@ -108,13 +108,17 @@ export function adressesPartage(brut: unknown): string[] {
 const EMPREINTE = /^[0-9a-f]{64}$/;
 
 /**
- * Identifiant de séance tel que la borne l'écrit dans photo_uuid : un UUID (ramené à sa forme canonique), ou
- * l'empreinte de 64 hexadécimaux du logiciel 2.0, gardée telle quelle en minuscules. C'est la clé du QR imprimé.
+ * Identifiant de séance (photo_uuid) sous la forme gardée partout dans la Régie depuis le 08/12/2026 : hexadécimaux
+ * en minuscules, sans tirets. Un UUID, reçu avec ou sans tirets, donne ses 32 hexadécimaux ; l'empreinte de 64
+ * hexadécimaux du logiciel 2.0 reste telle quelle. C'est la forme du QR imprimé par la borne, de PikCloud et de Booth :
+ * la valeur en base est celle qu'on lit dans le journal de la borne ou chez Booth. null si ce n'est ni l'un ni l'autre.
  */
-export function identifiantSeance(valeur: string | undefined): string | null {
+export function identifiantSeance(valeur: string | null | undefined): string | null {
   if (!valeur) return null;
   const v = valeur.trim().toLowerCase();
-  return EMPREINTE.test(v) ? v : uuidCanonique(v);
+  if (EMPREINTE.test(v)) return v;
+  const hex = v.replace(/-/g, "");
+  return /^[0-9a-f]{32}$/.test(hex) ? hex : null;
 }
 
 /** « AAAA-MM-JJ HH:MM:SS » en heure locale de la borne (Europe/Paris) → instant UTC ; null si absent ou mal formé. */
@@ -134,14 +138,6 @@ export function dateLocaleBorne(valeur: string | undefined): Date | null {
 export function dateDuNomFichier(filename: string): Date | null {
   const m = /^(\d{4})_(\d{2})_(\d{2})_(\d{2})_(\d{2})_(\d{2})(?:_|$)/.exec(filename);
   return m ? dateLocaleBorne(`${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`) : null;
-}
-
-/** UUID avec ou sans tirets → forme canonique avec tirets, minuscules ; null si ce n'en est pas un. */
-export function uuidCanonique(valeur: string | undefined): string | null {
-  if (!valeur) return null;
-  const hex = valeur.trim().toLowerCase().replace(/-/g, "");
-  if (!/^[0-9a-f]{32}$/.test(hex)) return null;
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function lireJsonSeance(texte: string): ChampsSeance {

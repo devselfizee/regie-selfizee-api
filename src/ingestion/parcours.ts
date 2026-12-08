@@ -99,7 +99,7 @@ export async function ingererLotParcours(
       evenement: p.evenement,
       kit: p.kit,
       codeSeance: p.code_seance ?? null,
-      photoUuid: identifiantSeance(p.photo_uuid), // forme de medias.photo_uuid (UUID canonique ou empreinte de 64 en minuscules)
+      photoUuid: identifiantSeance(p.photo_uuid), // forme de la Régie (minuscules, sans tirets), comme medias.photo_uuid
       debut,
       fin: new Date(p.fin),
       jourLocal: jour,

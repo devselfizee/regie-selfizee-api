@@ -31,8 +31,8 @@ listeEvenementsRouter.get(
       (await prisma.media.groupBy({ by: ["configEvenementId"], where: { configEvenementId: { not: null }, mediaStatut: "TELECHARGE" }, _count: { _all: true } })).map((m) => [m.configEvenementId!, m._count._all])
     );
     // Séances dont la photo téléchargée retrouve sa vente (photo_uuid du JSON PikCloud = pikcloud_uuid envoyé par la borne).
-    // Les deux colonnes sont en texte (empreintes de 64 hexadécimaux du logiciel 2.0), sous la même forme : UUID canonique
-    // en minuscules ou empreinte en minuscules (identifiantSeance, à la réception).
+    // Les deux colonnes sont en texte (empreintes de 64 hexadécimaux du logiciel 2.0), sous la même forme : minuscules,
+    // sans tirets (identifiantSeance, à la réception).
     const relies = new Map(
       (
         await prisma.$queryRaw<{ id: number; n: bigint }[]>`
