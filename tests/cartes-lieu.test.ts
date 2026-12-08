@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { annulationHorsDelai, deciderCarte, finUid, LIMITE_REFUS_MINUTE, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
+import { annulationHorsDelai, deciderCarte, finUid, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
-import { corpsCreation, corpsMouvement, messageUidExistant } from "../src/routes/cartesLieu.js";
+import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, messageUidExistant } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
@@ -161,4 +161,57 @@ describe("enregistrement et crédit d'une carte", () => {
     expect(messageUidExistant("Bowling du Lac")).toBe("Cette carte est déjà enregistrée au lieu « Bowling du Lac ».");
     expect(messageUidExistant(null)).toBe("Cette carte est déjà enregistrée.");
   });
+});
+
+// Avenant « gestion des cartes » du 07/12/2026, § 1 à 3 : numéro, jeton du QR, lots, stock
+describe("numéro, jeton et lots", () => {
+  it("numéro imprimé SZ- et 6 chiffres, relu sous plusieurs formes", () => {
+    expect(formatNumero(4127)).toBe("SZ-004127");
+    expect(formatNumero(1234567)).toBe("SZ-1234567");
+    for (const v of ["SZ-004127", "sz004127", "SZ 4127", "4127"]) expect(lireNumero(v)).toBe(4127);
+    for (const v of ["", "SZ-", "0", "AB-12", "12a"]) expect(lireNumero(v)).toBeNull();
+  });
+  it("jeton aléatoire de 24 caractères, sans lien avec l'UID", () => {
+    const a = nouveauJeton();
+    expect(a).toMatch(/^[A-Za-z0-9_-]{24}$/);
+    expect(jetonValide(a)).toBe(true);
+    expect(nouveauJeton()).not.toBe(a);
+    expect(jetonValide("trop-court")).toBe(false);
+  });
+  it("une carte en stock est refusée par toutes les bornes, même une borne en stock", () => {
+    expect(deciderCarte({ ...carte, lieuId: null }, demande)).toEqual({ ok: false, raison: "INCONNUE" });
+    expect(deciderCarte({ ...carte, lieuId: null }, { ...demande, lieuBorne: null })).toEqual({ ok: false, raison: "INCONNUE" });
+  });
+  it("CSV de l'imprimeur avec en-tête, séparateur « ; », numéro et jeton facultatifs", () => {
+    const jeton = "k7Q2xW9pAbCdEfGhIjKlMn";
+    const r = lireCsvCartes(`﻿Numéro carte;UID;Jeton QR\r\nSZ-000101;04:a1:b2:c3;${jeton}\r\n;04A1B2C4;\r\n\r\n`);
+    expect(r.erreurs).toEqual([]);
+    expect(r.lignes).toEqual([
+      { ligne: 2, uid: "04A1B2C3", numero: 101, jeton },
+      { ligne: 3, uid: "04A1B2C4", numero: null, jeton: null },
+    ]);
+  });
+  it("CSV sans en-tête : UID, numéro, jeton dans cet ordre", () => {
+    expect(lireCsvCartes("04A1B2C3,102\n04A1B2C5").lignes.map((l) => [l.uid, l.numero])).toEqual([["04A1B2C3", 102], ["04A1B2C5", null]]);
+  });
+  it("CSV : lignes mal formées et doublons du fichier signalés avec leur numéro de ligne", () => {
+    const r = lireCsvCartes("uid;numero;jeton\nZZZ;1;\n04A1B2C3;2;court\n04A1B2C3;3;\n04A1B2C6;3;\n04A1B2C7;x;");
+    expect(r.erreurs.map((e) => e.ligne)).toEqual([2, 3, 5, 6]);
+    expect(r.lignes.map((l) => l.ligne)).toEqual([4]);
+    expect(lireCsvCartes("uid\n04A1B2C3\n04a1b2c3").erreurs).toEqual([{ ligne: 3, message: "UID 04A1B2C3 en double dans le fichier" }]);
+  });
+  it("lot : origine obligatoire pour un solde de départ", () => {
+    expect(corpsLot.safeParse({ nom: "Bowling 500", effet: "DEBITE", soldeInitialCents: 2000 }).success).toBe(false);
+    expect(corpsLot.safeParse({ nom: "Bowling 500", effet: "DEBITE", soldeInitialCents: 2000, origineSolde: "VENDU" }).success).toBe(true);
+    expect(corpsLot.safeParse({ nom: "Vierges", effet: "DEBITE" }).success).toBe(true);
+  });
+  it("associer : un lot, ou une plage de numéros de 5 000 cartes au plus", () => {
+    expect(corpsAssocier.parse({ lieuId: 7, lotId: 3 })).toEqual({ lieuId: 7, lotId: 3, plage: null });
+    expect(corpsAssocier.parse({ lieuId: 7, de: "SZ-004100", a: "4199" })).toEqual({ lieuId: 7, lotId: null, plage: { de: 4100, a: 4199 } });
+    expect(corpsAssocier.parse({ lieuId: 7, de: "SZ-004100" }).plage).toEqual({ de: 4100, a: 4100 });
+    expect(corpsAssocier.safeParse({ lieuId: 7, de: "4199", a: "4100" }).success).toBe(false);
+    expect(corpsAssocier.safeParse({ lieuId: 7, de: "1", a: "5001" }).success).toBe(false);
+    expect(corpsAssocier.safeParse({ lieuId: 7 }).success).toBe(false);
+  });
+  it("doublon d'une carte en stock", () => expect(messageUidExistant(null, true)).toBe("Cette carte est déjà enregistrée, en stock."));
 });

@@ -2011,18 +2011,25 @@ model CarteLieu {
   id                 Int            @id @default(autoincrement())
   // UID rendu par le terminal, hexadécimal majuscule (8 caractères pour 4 octets, 14 pour 7)
   uid                String         @unique @db.VarChar(20)
-  // Lieu de la carte : refusée sur les bornes installées ailleurs
-  lieuId             Int            @map("lieu_id")
+  // Numéro imprimé au dos, affiché SZ-004127 (avenant « gestion des cartes » du 07/12/2026, § 1) : donné par la Régie,
+  // ou repris du fichier de l'imprimeur (la séquence est alors avancée au-delà). Ne permet pas de retrouver l'UID.
+  numero             Int            @unique @default(autoincrement())
+  // Jeton du QR code imprimé au dos : aléatoire, sans lien avec l'UID ; mène à la page de la carte (/c/<jeton>)
+  jeton              String         @unique @db.VarChar(64)
+  // Lot de la carte (série commandée et imprimée ensemble), vide pour une carte saisie seule
+  lotId              Int?           @map("lot_id")
+  // Lieu de la carte : refusée sur les bornes installées ailleurs. Vide : carte en stock, chez nous, refusée partout
+  lieuId             Int?           @map("lieu_id")
   libelle            String?
   effet              EffetCarteLieu
   // Carte DEBITE : crédit restant ; modifié par les débits, les annulations et les mouvements saisis dans la Régie
   soldeCents         Int            @default(0) @map("solde_cents")
-  // Plafonds par nuit d'exploitation (6 h à 6 h, heure de Paris), facultatifs : en euros pour DEBITE, en tirages
+  // Plafonds par nuit d'exploitation (12 h à 12 h, heure de Paris), facultatifs : en euros pour DEBITE, en tirages
   // pour OFFERT, et en nombre d'utilisations pour les deux
   plafondJourCents   Int?           @map("plafond_jour_cents")
   plafondJourTirages Int?           @map("plafond_jour_tirages")
   plafondJourUtilisations Int?      @map("plafond_jour_utilisations")
-  // Dernière nuit de validité (incluse : jusqu'à 6 h le lendemain, heure de Paris)
+  // Dernière nuit de validité (incluse : jusqu'à 12 h le lendemain, heure de Paris)
   expireLe           DateTime?      @map("expire_le") @db.Date
   desactiveLe        DateTime?      @map("desactive_le") @db.Timestamptz(3)
   notes              String?
@@ -2030,13 +2037,38 @@ model CarteLieu {
   createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  lieu         Lieu                   @relation(fields: [lieuId], references: [id])
+  lieu         Lieu?                  @relation(fields: [lieuId], references: [id], onDelete: Restrict)
+  lot          LotCartesLieu?         @relation(fields: [lotId], references: [id], onDelete: SetNull)
   creePar      User?                  @relation("CarteLieuCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
   utilisations UtilisationCarteLieu[]
   mouvements   MouvementCarteLieu[]
 
   @@index([lieuId])
+  @@index([lotId])
   @@map("cartes_lieu")
+}
+
+// Lot de cartes (avenant « gestion des cartes » du 07/12/2026, § 2) : cartes commandées et imprimées ensemble (ex. 500
+// au logo du lieu). Les réglages du lot sont recopiés sur chaque carte à son entrée ; les modifier ne change pas les
+// cartes déjà entrées. Les cartes entrent en stock (à aucun lieu), ou directement au lieu choisi à l'entrée.
+model LotCartesLieu {
+  id                      Int                 @id @default(autoincrement())
+  nom                     String              @db.VarChar(120)
+  effet                   EffetCarteLieu
+  // Solde de départ de chaque carte (DEBITE) et son origine, obligatoire quand il n'est pas nul
+  soldeInitialCents       Int                 @default(0) @map("solde_initial_cents")
+  origineSolde            OrigineCreditCarte? @map("origine_solde")
+  plafondJourCents        Int?                @map("plafond_jour_cents")
+  plafondJourTirages      Int?                @map("plafond_jour_tirages")
+  plafondJourUtilisations Int?                @map("plafond_jour_utilisations")
+  expireLe                DateTime?           @map("expire_le") @db.Date
+  notes                   String?
+  createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  cartes CarteLieu[]
+
+  @@map("lots_cartes_lieu")
 }
 
 // Chaque présentation d'une carte à une borne (POST ingest/v1/cartes/utiliser), acceptée ou refusée. carteId vide :

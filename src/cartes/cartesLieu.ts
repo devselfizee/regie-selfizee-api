@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Prisma, type CarteLieu, type EffetCarteLieu, type UtilisationCarteLieu } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { jourEtHeureLocaux } from "../lib/temps.js";
@@ -27,6 +28,79 @@ export const MESSAGES_REFUS_CARTE: Record<RaisonRefusCarte, string> = {
 export function normaliserUid(v: string): string | null {
   const u = v.trim().toUpperCase().replace(/[\s:-]/g, "");
   return /^[0-9A-F]{8}$|^[0-9A-F]{14}$|^[0-9A-F]{20}$/.test(u) ? u : null;
+}
+
+// Trois identifiants par carte (avenant « gestion des cartes » du 07/12/2026, § 1) : l'UID (dans la puce, jamais montré
+// à un invité ni au lieu), le numéro imprimé au dos (SZ-004127, pour l'assistance) et le jeton du QR code (aléatoire,
+// lu par le téléphone de l'invité). Ni le numéro ni le jeton ne permettent de retrouver l'UID : sinon, quiconque
+// photographie la carte pourrait la copier.
+
+/** Numéro imprimé : SZ- et 6 chiffres au moins (SZ-004127) */
+export const formatNumero = (n: number) => `SZ-${String(n).padStart(6, "0")}`;
+
+/** « SZ-004127 », « sz4127 », « 4127 » → 4127 ; null si ce n'est pas un numéro */
+export function lireNumero(v: string): number | null {
+  const m = /^(?:SZ-?)?(\d{1,9})$/i.exec(v.trim().replace(/\s/g, ""));
+  const n = m ? Number(m[1]) : 0;
+  return n > 0 ? n : null;
+}
+
+/** Jeton du QR code : 24 caractères base64url, 144 bits aléatoires, sans lien avec l'UID */
+export const nouveauJeton = () => randomBytes(18).toString("base64url");
+
+/** Jeton fourni par l'imprimeur (import CSV) : 20 à 64 caractères sûrs dans une adresse */
+export const jetonValide = (v: string) => /^[A-Za-z0-9_-]{20,64}$/.test(v);
+
+export interface LigneCsvCarte {
+  ligne: number;
+  uid: string;
+  numero: number | null;
+  jeton: string | null;
+}
+
+/**
+ * Fichier CSV d'un lot (§ 2) : UID, numéro de carte, jeton du QR, fourni par l'imprimeur ou produit à l'encodage.
+ * Séparateur « ; », « , » ou tabulation. En-tête facultatif (colonnes reconnues par leur nom : uid, numéro, jeton ou qr) ;
+ * sans en-tête, les colonnes sont dans cet ordre. Numéro et jeton sont facultatifs : la Régie les génère.
+ * Doublons dans le fichier signalés ici ; ceux déjà dans la base, à l'enregistrement.
+ */
+export function lireCsvCartes(texte: string): { lignes: LigneCsvCarte[]; erreurs: { ligne: number; message: string }[] } {
+  const brutes = texte.replace(/^﻿/, "").split(/\r?\n/);
+  const premiere = brutes.find((l) => l.trim()) ?? "";
+  const sep = premiere.includes(";") ? ";" : premiere.includes("\t") ? "\t" : ",";
+  const cellules = (l: string) => l.split(sep).map((c) => c.trim().replace(/^"(.*)"$/, "$1").trim());
+  let cols = { uid: 0, numero: 1, jeton: 2 };
+  let debut = 0;
+  const entete = cellules(premiere).map((c) => c.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, ""));
+  if (entete.some((c) => c.includes("uid"))) {
+    const uid = entete.findIndex((c) => c.includes("uid"));
+    const trouver = (...noms: string[]) => entete.findIndex((c, i) => i !== uid && noms.some((n) => c.includes(n)));
+    cols = { uid, numero: trouver("numero", "carte"), jeton: trouver("jeton", "qr", "token") };
+    debut = brutes.indexOf(premiere) + 1;
+  }
+  const lignes: LigneCsvCarte[] = [];
+  const erreurs: { ligne: number; message: string }[] = [];
+  const vus = { uid: new Set<string>(), numero: new Set<number>(), jeton: new Set<string>() };
+  brutes.forEach((l, i) => {
+    if (i < debut || !l.trim()) return;
+    const ligne = i + 1;
+    const c = cellules(l);
+    const cel = (k: number) => (k >= 0 ? (c[k] ?? "") : "");
+    const uid = normaliserUid(cel(cols.uid));
+    if (!uid) return erreurs.push({ ligne, message: `UID invalide : « ${cel(cols.uid)} »` });
+    const numero = cel(cols.numero) ? lireNumero(cel(cols.numero)) : null;
+    if (cel(cols.numero) && !numero) return erreurs.push({ ligne, message: `Numéro de carte invalide : « ${cel(cols.numero)} »` });
+    const jeton = cel(cols.jeton) || null;
+    if (jeton && !jetonValide(jeton)) return erreurs.push({ ligne, message: "Jeton du QR invalide : 20 à 64 caractères (lettres, chiffres, - et _)" });
+    if (vus.uid.has(uid)) return erreurs.push({ ligne, message: `UID ${uid} en double dans le fichier` });
+    if (numero && vus.numero.has(numero)) return erreurs.push({ ligne, message: `Numéro ${formatNumero(numero)} en double dans le fichier` });
+    if (jeton && vus.jeton.has(jeton)) return erreurs.push({ ligne, message: "Jeton du QR en double dans le fichier" });
+    vus.uid.add(uid);
+    if (numero) vus.numero.add(numero);
+    if (jeton) vus.jeton.add(jeton);
+    lignes.push({ ligne, uid, numero, jeton });
+  });
+  return { lignes, erreurs };
 }
 
 /**
@@ -62,7 +136,9 @@ export function deciderCarte(
   carte: CarteDecision | null,
   c: { lieuBorne: number | null; montantCents: number; nb: number; dejaJour: { cents: number; tirages: number; utilisations: number }; montantMax?: number | null; maintenant?: Date }
 ): Decision {
-  if (!carte) return { ok: false, raison: "INCONNUE" };
+  // Carte en stock (chez nous, à aucun lieu) : refusée comme une carte inconnue (avenant « gestion des cartes », § 2 ;
+  // la raison STOCK attend l'accord de l'équipe borne)
+  if (!carte || carte.lieuId == null) return { ok: false, raison: "INCONNUE" };
   if (carte.desactiveLe) return { ok: false, raison: "DESACTIVEE" };
   if (carte.expireLe && nuitExploitation(c.maintenant ?? new Date()).getTime() > carte.expireLe.getTime()) return { ok: false, raison: "EXPIREE" };
   // Borne en stock (aucun lieu) ou installée ailleurs

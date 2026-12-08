@@ -5,7 +5,7 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
-import { HEURE_BASCULE_NUIT, normaliserUid, nuitExploitation } from "../cartes/cartesLieu.js";
+import { formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare, avenant du 23/11/2026, docs/avenant-cartes-lieu.md) : enregistrement des cartes,
 // solde, plafonds, désactivation, historique des utilisations et des mouvements. Monté sous /api/cartes-lieu.
@@ -15,34 +15,40 @@ export const cartesLieuRouter = Router();
 const aujourdhui = () => nuitExploitation(new Date());
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
-type Etat = "active" | "expiree" | "desactivee";
-const etat = (c: { desactiveLe: Date | null; expireLe: Date | null }): Etat =>
-  c.desactiveLe ? "desactivee" : c.expireLe && c.expireLe < aujourdhui() ? "expiree" : "active";
+// stock : carte chez nous, à aucun lieu (avenant « gestion des cartes » du 07/12/2026, § 2), refusée par toutes les bornes
+type Etat = "stock" | "active" | "expiree" | "desactivee";
+const etat = (c: { lieuId: number | null; desactiveLe: Date | null; expireLe: Date | null }): Etat =>
+  c.desactiveLe ? "desactivee" : c.lieuId == null ? "stock" : c.expireLe && c.expireLe < aujourdhui() ? "expiree" : "active";
 
 const filtres = z.object({
   q: z.string().trim().optional(),
   lieuId: z.coerce.number().int().optional(),
-  etat: z.enum(["active", "expiree", "desactivee"]).optional(),
+  lotId: z.coerce.number().int().optional(),
+  etat: z.enum(["stock", "active", "expiree", "desactivee"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
 });
 
 function where(f: z.infer<typeof filtres>): Prisma.CarteLieuWhereInput {
   const q = f.q?.toUpperCase().replace(/[\s:-]/g, "");
+  // Recherche par numéro imprimé : « SZ-004127 », « 4127 »
+  const numero = f.q ? lireNumero(f.q) : null;
   const parEtat: Record<Etat, Prisma.CarteLieuWhereInput> = {
-    active: { desactiveLe: null, OR: [{ expireLe: null }, { expireLe: { gte: aujourdhui() } }] },
-    expiree: { desactiveLe: null, expireLe: { lt: aujourdhui() } },
+    stock: { desactiveLe: null, lieuId: null },
+    active: { desactiveLe: null, lieuId: { not: null }, OR: [{ expireLe: null }, { expireLe: { gte: aujourdhui() } }] },
+    expiree: { desactiveLe: null, lieuId: { not: null }, expireLe: { lt: aujourdhui() } },
     desactivee: { desactiveLe: { not: null } },
   };
   return {
     AND: [
-      f.q ? { OR: [{ uid: { contains: q } }, { libelle: { contains: f.q, mode: "insensitive" } }] } : {},
+      f.q ? { OR: [{ uid: { contains: q } }, { libelle: { contains: f.q, mode: "insensitive" } }, ...(numero ? [{ numero }] : [])] } : {},
       f.lieuId ? { lieuId: f.lieuId } : {},
+      f.lotId ? { lotId: f.lotId } : {},
       f.etat ? parEtat[f.etat] : {},
     ],
   };
 }
 
-// GET /api/cartes-lieu?q=&lieuId=&etat=&page= — 100 par page, les dernières créées d'abord
+// GET /api/cartes-lieu?q=&lieuId=&lotId=&etat=&page= — 100 par page, les dernières créées d'abord
 cartesLieuRouter.get(
   "/",
   asynchrone(async (req, res) => {
@@ -58,6 +64,7 @@ cartesLieuRouter.get(
         take: parPage,
         include: {
           lieu: { select: { id: true, enseigne: true } },
+          lot: { select: { id: true, nom: true } },
           utilisations: { where: { accepte: true, annuleeLe: null }, orderBy: { horodatage: "desc" }, take: 1, select: { horodatage: true } },
           _count: { select: { utilisations: { where: { accepte: true, annuleeLe: null } } } },
         },
@@ -76,9 +83,11 @@ cartesLieuRouter.get(
   })
 );
 
-const ligne = (c: Prisma.CarteLieuGetPayload<{ include: { lieu: { select: { id: true; enseigne: true } } } }>) => ({
+const ligne = (c: Prisma.CarteLieuGetPayload<{ include: { lieu: { select: { id: true; enseigne: true } }; lot: { select: { id: true; nom: true } } } }>) => ({
   id: c.id,
   uid: c.uid,
+  numero: formatNumero(c.numero),
+  lot: c.lot,
   libelle: c.libelle,
   effet: c.effet,
   soldeCents: c.soldeCents,
@@ -133,7 +142,7 @@ const corpsCarte = z.object({
 });
 
 /** Champs d'une carte : le plafond qui ne correspond pas à l'effet est effacé */
-const donnees = (d: z.infer<typeof corpsCarte>) => ({
+const donnees = (d: Omit<z.infer<typeof corpsCarte>, "lieuId"> & { lieuId: number | null }) => ({
   libelle: d.libelle || null,
   lieuId: d.lieuId,
   effet: d.effet,
@@ -164,8 +173,63 @@ export const corpsMouvement = z
   .refine((d) => d.montantCents < 0 || d.origine, { message: MESSAGE_ORIGINE, path: ["origine"] });
 
 /** Refus d'un UID déjà enregistré, quel que soit le lieu, avec le nom du lieu qui l'a (§ 0 point 1) */
-export const messageUidExistant = (enseigne: string | null | undefined) =>
-  enseigne ? `Cette carte est déjà enregistrée au lieu « ${enseigne} ».` : "Cette carte est déjà enregistrée.";
+export const messageUidExistant = (enseigne: string | null | undefined, enStock = false) =>
+  enseigne ? `Cette carte est déjà enregistrée au lieu « ${enseigne} ».` : enStock ? "Cette carte est déjà enregistrée, en stock." : "Cette carte est déjà enregistrée.";
+
+type Db = Prisma.TransactionClient;
+type Reglages = Omit<ReturnType<typeof donnees>, "lieuId">;
+const parDe = (req: UtilisateurRequest) => req.utilisateur?.id ?? null;
+
+/** Trace d'un geste sur une carte (entrée, lieu, retour au stock…), lue dans l'historique de la carte */
+const tracer = (db: Db, carteIds: number[], action: string, parId: number | null, apres?: Prisma.InputJsonValue) =>
+  db.auditLog.createMany({ data: carteIds.map((id) => ({ userId: parId, entite: "carte_lieu", entiteId: String(id), action, apres })) });
+
+/**
+ * Entrée de cartes dans la Régie (saisie, scan au lecteur, import CSV) : numéro et jeton donnés par la Régie quand ils
+ * ne sont pas fournis, réglages recopiés, solde de départ tracé avec son origine. lieuId vide : cartes en stock.
+ */
+async function entrerCartes(
+  db: Db,
+  cartes: { uid: string; numero?: number | null; jeton?: string | null }[],
+  o: { lieuId: number | null; lotId: number | null; reglages: Reglages; soldeCents: number; origineSolde: "VENDU" | "OFFERT" | "TEST" | null; parId: number | null }
+) {
+  const solde = o.reglages.effet === "DEBITE" ? o.soldeCents : 0;
+  await db.carteLieu.createMany({
+    data: cartes.map((c) => ({
+      ...o.reglages,
+      uid: c.uid,
+      ...(c.numero ? { numero: c.numero } : {}),
+      jeton: c.jeton ?? nouveauJeton(),
+      lieuId: o.lieuId,
+      lotId: o.lotId,
+      soldeCents: solde,
+      creeParId: o.parId,
+    })),
+  });
+  // Numéros repris d'un fichier : la séquence passe au-delà, les numéros donnés ensuite ne les heurtent pas
+  if (cartes.some((c) => c.numero))
+    await db.$executeRaw`SELECT setval('cartes_lieu_numero_seq', m) FROM (SELECT max(numero) m FROM cartes_lieu) x
+      WHERE m > (SELECT last_value FROM cartes_lieu_numero_seq)`;
+  const creees = await db.carteLieu.findMany({ where: { uid: { in: cartes.map((c) => c.uid) } }, select: { id: true, uid: true, numero: true } });
+  if (solde > 0)
+    await db.mouvementCarteLieu.createMany({
+      data: creees.map((c) => ({ carteId: c.id, montantCents: solde, soldeApresCents: solde, origine: o.origineSolde!, note: "Solde initial", parId: o.parId })),
+    });
+  await tracer(db, creees.map((c) => c.id), "ENTREE", o.parId, { lotId: o.lotId, lieuId: o.lieuId });
+  return creees;
+}
+
+/** Refus d'une carte déjà connue : UID (avec le lieu qui l'a), numéro ou jeton déjà pris */
+async function refusDoublon(e: unknown, uid: string): Promise<never> {
+  if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+    const cible = String((e.meta?.target as string[] | string | undefined) ?? "");
+    if (cible.includes("numero")) throw new HttpError(409, "NUMERO_EXISTANT", "Ce numéro de carte est déjà pris.");
+    if (cible.includes("jeton")) throw new HttpError(409, "JETON_EXISTANT", "Ce jeton de QR code est déjà utilisé par une autre carte.");
+    const existante = await prisma.carteLieu.findUnique({ where: { uid }, select: { lieu: { select: { enseigne: true } } } });
+    throw new HttpError(409, "UID_EXISTANT", messageUidExistant(existante ? (existante.lieu?.enseigne ?? null) : null, !!existante && !existante.lieu));
+  }
+  throw e;
+}
 
 // POST /api/cartes-lieu { uid, lieuId, effet, libelle?, soldeInitialCents?, origineSolde?, plafond…, expireLe?, notes? }
 cartesLieuRouter.post(
@@ -174,23 +238,14 @@ cartesLieuRouter.post(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const d = corpsCreation.parse(req.body);
     await lieuExiste(d.lieuId);
-    const solde = d.effet === "DEBITE" ? (d.soldeInitialCents ?? 0) : 0;
+    const { lieuId, ...reglages } = donnees(d);
     try {
-      const carte = await prisma.$transaction(async (db) => {
-        const c = await db.carteLieu.create({ data: { ...donnees(d), uid: d.uid, soldeCents: solde, creeParId: req.utilisateur?.id ?? null } });
-        if (solde > 0)
-          await db.mouvementCarteLieu.create({
-            data: { carteId: c.id, montantCents: solde, soldeApresCents: solde, origine: d.origineSolde!, note: "Solde initial", parId: req.utilisateur?.id ?? null },
-          });
-        return c;
-      });
-      res.status(201).json({ id: carte.id, uid: carte.uid });
+      const [carte] = await prisma.$transaction((db) =>
+        entrerCartes(db, [{ uid: d.uid }], { lieuId, lotId: null, reglages, soldeCents: d.soldeInitialCents ?? 0, origineSolde: d.origineSolde ?? null, parId: parDe(req) })
+      );
+      res.status(201).json({ id: carte.id, uid: carte.uid, numero: formatNumero(carte.numero) });
     } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-        const existante = await prisma.carteLieu.findUnique({ where: { uid: d.uid }, select: { lieu: { select: { enseigne: true } } } });
-        throw new HttpError(409, "UID_EXISTANT", messageUidExistant(existante?.lieu.enseigne));
-      }
-      throw e;
+      await refusDoublon(e, d.uid);
     }
   })
 );
@@ -199,17 +254,245 @@ async function lieuExiste(lieuId: number) {
   if (!(await prisma.lieu.findFirst({ where: { id: lieuId, supprimeLe: null }, select: { id: true } }))) throw new HttpError(400, "LIEU_INCONNU", "Lieu introuvable.");
 }
 
-// GET /api/cartes-lieu/:id — la carte, ses 200 dernières utilisations (avec leur vente) et ses mouvements
+// ——— Lots (avenant « gestion des cartes » du 07/12/2026, § 2) ———
+
+export const corpsLot = z
+  .object({
+    nom: z.string().trim().min(1).max(120),
+    effet: z.enum(["DEBITE", "OFFERT"]),
+    soldeInitialCents: z.number().int().min(0).max(1_000_000).default(0),
+    origineSolde: origine.nullable().optional(),
+    plafondJourCents: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    plafondJourTirages: z.number().int().min(1).max(1000).nullable().optional(),
+    plafondJourUtilisations: z.number().int().min(1).max(1000).nullable().optional(),
+    expireLe: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    notes: z.string().trim().max(2000).nullable().optional(),
+  })
+  .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
+
+const donneesLot = (d: z.infer<typeof corpsLot>) => ({
+  nom: d.nom,
+  effet: d.effet,
+  soldeInitialCents: d.effet === "DEBITE" ? d.soldeInitialCents : 0,
+  origineSolde: d.effet === "DEBITE" && d.soldeInitialCents ? (d.origineSolde ?? null) : null,
+  plafondJourCents: d.effet === "DEBITE" ? (d.plafondJourCents ?? null) : null,
+  plafondJourTirages: d.effet === "OFFERT" ? (d.plafondJourTirages ?? null) : null,
+  plafondJourUtilisations: d.plafondJourUtilisations ?? null,
+  expireLe: d.expireLe ? new Date(`${d.expireLe}T00:00:00Z`) : null,
+  notes: d.notes || null,
+});
+
+type Lot = NonNullable<Awaited<ReturnType<typeof prisma.lotCartesLieu.findUnique>>>;
+const reglagesDuLot = (l: Lot): Reglages => ({
+  libelle: null,
+  effet: l.effet,
+  plafondJourCents: l.plafondJourCents,
+  plafondJourTirages: l.plafondJourTirages,
+  plafondJourUtilisations: l.plafondJourUtilisations,
+  expireLe: l.expireLe,
+  notes: null,
+});
+
+const vueLot = (l: Lot, n?: { total: number; stock: number; auLieu: number; desactivees: number }) => ({
+  id: l.id,
+  nom: l.nom,
+  effet: l.effet,
+  soldeInitialCents: l.soldeInitialCents,
+  origineSolde: l.origineSolde,
+  plafondJourCents: l.plafondJourCents,
+  plafondJourTirages: l.plafondJourTirages,
+  plafondJourUtilisations: l.plafondJourUtilisations,
+  expireLe: l.expireLe ? ymd(l.expireLe) : null,
+  notes: l.notes,
+  creeLe: l.createdAt,
+  cartes: n ?? { total: 0, stock: 0, auLieu: 0, desactivees: 0 },
+});
+
+async function comptesLots(ids?: number[]) {
+  const lignes = await prisma.$queryRaw<{ lot_id: number; total: bigint; stock: bigint; desactivees: bigint }[]>`
+    SELECT lot_id, count(*) total, count(*) FILTER (WHERE lieu_id IS NULL AND desactive_le IS NULL) stock,
+      count(*) FILTER (WHERE desactive_le IS NOT NULL) desactivees
+    FROM cartes_lieu WHERE lot_id IS NOT NULL ${ids ? Prisma.sql`AND lot_id IN (${Prisma.join(ids)})` : Prisma.empty} GROUP BY lot_id`;
+  return new Map(
+    lignes.map((l) => [l.lot_id, { total: Number(l.total), stock: Number(l.stock), auLieu: Number(l.total) - Number(l.stock) - Number(l.desactivees), desactivees: Number(l.desactivees) }])
+  );
+}
+
+// GET /api/cartes-lieu/lots — les lots, les derniers d'abord, avec leurs cartes en stock, au lieu, désactivées
+cartesLieuRouter.get(
+  "/lots",
+  asynchrone(async (_req, res) => {
+    const lots = await prisma.lotCartesLieu.findMany({ orderBy: { id: "desc" } });
+    const n = await comptesLots();
+    res.json(lots.map((l) => vueLot(l, n.get(l.id))));
+  })
+);
+
+async function lotOu404(id: number) {
+  const l = await prisma.lotCartesLieu.findUnique({ where: { id } });
+  if (!l) throw new HttpError(404, "INTROUVABLE");
+  return l;
+}
+
+// GET /api/cartes-lieu/lots/:id
+cartesLieuRouter.get(
+  "/lots/:id",
+  asynchrone(async (req, res) => {
+    const l = await lotOu404(z.coerce.number().int().parse(req.params.id));
+    res.json(vueLot(l, (await comptesLots([l.id])).get(l.id)));
+  })
+);
+
+// POST /api/cartes-lieu/lots — créer un lot (ses réglages sont recopiés sur chaque carte à son entrée)
+cartesLieuRouter.post(
+  "/lots",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone(async (req, res) => {
+    const l = await prisma.lotCartesLieu.create({ data: donneesLot(corpsLot.parse(req.body)) });
+    res.status(201).json(vueLot(l));
+  })
+);
+
+// PATCH /api/cartes-lieu/lots/:id — réglages du lot, pour les cartes qui entreront ensuite (pas celles déjà entrées)
+cartesLieuRouter.patch(
+  "/lots/:id",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone(async (req, res) => {
+    const l = await lotOu404(z.coerce.number().int().parse(req.params.id));
+    res.json(vueLot(await prisma.lotCartesLieu.update({ where: { id: l.id }, data: donneesLot(corpsLot.parse(req.body)) })));
+  })
+);
+
+const lieuEntree = z.number().int().positive().nullable().optional();
+
+// POST /api/cartes-lieu/lots/:id/cartes { uid, numero?, lieuId? } — une carte du lot (scan au lecteur USB, saisie)
+cartesLieuRouter.post(
+  "/lots/:id/cartes",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const l = await lotOu404(z.coerce.number().int().parse(req.params.id));
+    const d = z
+      .object({ uid: uidValide, numero: z.union([z.string(), z.number()]).nullable().optional(), lieuId: lieuEntree })
+      .parse(req.body);
+    const numero = d.numero == null || d.numero === "" ? null : lireNumero(String(d.numero));
+    if (d.numero != null && d.numero !== "" && !numero) throw new HttpError(400, "NUMERO_INVALIDE", "Numéro de carte invalide : SZ-004127 ou 4127.");
+    if (d.lieuId) await lieuExiste(d.lieuId);
+    try {
+      const [carte] = await prisma.$transaction((db) =>
+        entrerCartes(db, [{ uid: d.uid, numero }], { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req) })
+      );
+      res.status(201).json({ id: carte.id, uid: carte.uid, numero: formatNumero(carte.numero) });
+    } catch (e) {
+      await refusDoublon(e, d.uid);
+    }
+  })
+);
+
+// POST /api/cartes-lieu/lots/:id/import { csv, lieuId? } — fichier de l'imprimeur (UID, numéro, jeton). Tout ou rien :
+// au moindre refus (ligne mal formée, carte déjà connue), rien n'est enregistré et toutes les lignes refusées sont listées.
+cartesLieuRouter.post(
+  "/lots/:id/import",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const l = await lotOu404(z.coerce.number().int().parse(req.params.id));
+    const d = z.object({ csv: z.string().max(2_000_000), lieuId: lieuEntree }).parse(req.body);
+    if (d.lieuId) await lieuExiste(d.lieuId);
+    const { lignes, erreurs } = lireCsvCartes(d.csv);
+    if (lignes.length > 5000) throw new HttpError(400, "TROP_DE_LIGNES", "5 000 cartes au plus par import.");
+    if (!lignes.length && !erreurs.length) throw new HttpError(400, "FICHIER_VIDE", "Aucune carte dans le fichier.");
+    // Cartes déjà connues de la Régie, dans ce lot ou un autre
+    const [parUid, parNumero, parJeton] = await Promise.all([
+      prisma.carteLieu.findMany({ where: { uid: { in: lignes.map((x) => x.uid) } }, select: { uid: true, numero: true, lieu: { select: { enseigne: true } } } }),
+      prisma.carteLieu.findMany({ where: { numero: { in: lignes.flatMap((x) => (x.numero ? [x.numero] : [])) } }, select: { numero: true } }),
+      prisma.carteLieu.findMany({ where: { jeton: { in: lignes.flatMap((x) => (x.jeton ? [x.jeton] : [])) } }, select: { jeton: true } }),
+    ]);
+    const uids = new Map(parUid.map((c) => [c.uid, c]));
+    const numeros = new Set(parNumero.map((c) => c.numero));
+    const jetons = new Set(parJeton.map((c) => c.jeton));
+    for (const x of lignes) {
+      const u = uids.get(x.uid);
+      if (u) erreurs.push({ ligne: x.ligne, message: `UID ${x.uid} déjà enregistré (${formatNumero(u.numero)}, ${u.lieu ? `lieu « ${u.lieu.enseigne} »` : "en stock"})` });
+      else if (x.numero && numeros.has(x.numero)) erreurs.push({ ligne: x.ligne, message: `Numéro ${formatNumero(x.numero)} déjà pris` });
+      else if (x.jeton && jetons.has(x.jeton)) erreurs.push({ ligne: x.ligne, message: "Jeton du QR déjà utilisé par une autre carte" });
+    }
+    if (erreurs.length) {
+      erreurs.sort((a, b) => a.ligne - b.ligne);
+      return res.status(400).json({ error: "IMPORT_REFUSE", message: `${erreurs.length} ligne${erreurs.length > 1 ? "s" : ""} refusée${erreurs.length > 1 ? "s" : ""} : rien n'a été enregistré.`, erreurs: erreurs.slice(0, 200) });
+    }
+    const creees = await prisma.$transaction(
+      (db) => entrerCartes(db, lignes, { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req) }),
+      { timeout: 60_000 }
+    );
+    res.status(201).json({ creees: creees.length });
+  })
+);
+
+// GET /api/cartes-lieu/lots/:id/export — numéro, jeton du QR et UID des cartes du lot (CSV pour l'imprimeur)
+cartesLieuRouter.get(
+  "/lots/:id/export",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone(async (req, res) => {
+    const l = await lotOu404(z.coerce.number().int().parse(req.params.id));
+    const cartes = await prisma.carteLieu.findMany({ where: { lotId: l.id }, orderBy: { numero: "asc" }, select: { numero: true, jeton: true, uid: true } });
+    const csv = ["numero;jeton;uid", ...cartes.map((c) => `${formatNumero(c.numero)};${c.jeton};${c.uid}`)].join("\r\n");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="lot-${l.id}.csv"`);
+    res.send(`﻿${csv}\r\n`);
+  })
+);
+
+// POST /api/cartes-lieu/associer { lieuId, lotId? | de?, a? } — confier au lieu les cartes en stock d'un lot entier ou
+// d'une plage de numéros (§ 3). Une carte déjà à un autre lieu est refusée : il faut d'abord la remettre en stock.
+export const corpsAssocier = z
+  .object({ lieuId: z.number().int().positive(), lotId: z.number().int().positive().optional(), de: z.string().optional(), a: z.string().optional() })
+  .transform((d, ctx) => {
+    if (d.lotId) return { lieuId: d.lieuId, lotId: d.lotId, plage: null };
+    const de = d.de ? lireNumero(d.de) : null;
+    const a = d.a ? lireNumero(d.a) : de;
+    if (!de || !a || a < de || a - de >= 5000) {
+      ctx.addIssue({ code: "custom", message: "Choisissez un lot, ou une plage de numéros (SZ-004100 à SZ-004199, 5 000 cartes au plus)." });
+      return z.NEVER;
+    }
+    return { lieuId: d.lieuId, lotId: null, plage: { de, a } };
+  });
+
+cartesLieuRouter.post(
+  "/associer",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const d = corpsAssocier.parse(req.body);
+    await lieuExiste(d.lieuId);
+    const w: Prisma.CarteLieuWhereInput = d.lotId ? { lotId: d.lotId } : { numero: { gte: d.plage!.de, lte: d.plage!.a } };
+    const r = await prisma.$transaction(async (db) => {
+      const cartes = await db.carteLieu.findMany({ where: w, select: { id: true, numero: true, lieuId: true, lieu: { select: { enseigne: true } } } });
+      const enStock = cartes.filter((c) => c.lieuId == null).map((c) => c.id);
+      if (enStock.length) {
+        await db.carteLieu.updateMany({ where: { id: { in: enStock }, lieuId: null }, data: { lieuId: d.lieuId } });
+        await tracer(db, enStock, "LIEU", parDe(req), { lieuId: d.lieuId });
+      }
+      return {
+        trouvees: cartes.length,
+        associees: enStock.length,
+        deja: cartes.filter((c) => c.lieuId === d.lieuId).length,
+        ailleurs: cartes.filter((c) => c.lieuId != null && c.lieuId !== d.lieuId).map((c) => ({ numero: formatNumero(c.numero), lieu: c.lieu!.enseigne })),
+      };
+    });
+    res.json(r);
+  })
+);
+
+// GET /api/cartes-lieu/:id — la carte (avec le jeton de son QR code), ses 200 dernières utilisations (avec leur vente),
+// ses mouvements et l'historique de ses gestes (entrée, lieu, retour au stock, désactivation)
 cartesLieuRouter.get(
   "/:id",
   asynchrone(async (req, res) => {
     const id = z.coerce.number().int().parse(req.params.id);
     const c = await prisma.carteLieu.findUnique({
       where: { id },
-      include: { lieu: { select: { id: true, enseigne: true } }, creePar: { select: { prenom: true, nom: true } } },
+      include: { lieu: { select: { id: true, enseigne: true } }, lot: { select: { id: true, nom: true } }, creePar: { select: { prenom: true, nom: true } } },
     });
     if (!c) throw new HttpError(404, "INTROUVABLE");
-    const [utilisations, mouvements, jour] = await Promise.all([
+    const [utilisations, mouvements, jour, gestes] = await Promise.all([
       prisma.utilisationCarteLieu.findMany({
         where: { carteId: id },
         orderBy: { horodatage: "desc" },
@@ -221,7 +504,16 @@ cartesLieuRouter.get(
         SELECT sum(montant_debite_cents) cents, sum(nb) tirages, count(*) utilisations FROM utilisations_carte_lieu
         WHERE carte_id = ${id} AND accepte AND annulee_le IS NULL
           AND ((horodatage AT TIME ZONE 'Europe/Paris') - make_interval(hours => ${HEURE_BASCULE_NUIT}::int))::date = ${ymd(aujourdhui())}::date`,
+      prisma.auditLog.findMany({
+        where: { entite: "carte_lieu", entiteId: String(id) },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+        select: { id: true, action: true, apres: true, createdAt: true, user: { select: { prenom: true, nom: true } } },
+      }),
     ]);
+    // Lieux cités par l'historique
+    const lieuxCites = [...new Set(gestes.flatMap((g) => { const l = (g.apres as { lieuId?: number } | null)?.lieuId; return l ? [l] : []; }))];
+    const nomsLieux = new Map((await prisma.lieu.findMany({ where: { id: { in: lieuxCites } }, select: { id: true, enseigne: true } })).map((l) => [l.id, l.enseigne]));
     // Ventes envoyées par la borne avec carte_utilisation_id
     const ventes = utilisations.length
       ? await prisma.transaction.findMany({
@@ -231,7 +523,12 @@ cartesLieuRouter.get(
       : [];
     res.json({
       ...ligne(c),
+      jeton: c.jeton,
       creePar: c.creePar,
+      historique: gestes.map((g) => {
+        const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number };
+        return { id: String(g.id), le: g.createdAt, action: g.action, par: g.user, lieu: a.lieuId ? (nomsLieux.get(a.lieuId) ?? null) : null, soldeRetireCents: a.soldeRetireCents ?? null };
+      }),
       aujourdhui: { cents: Number(jour[0]?.cents ?? 0), tirages: Number(jour[0]?.tirages ?? 0), utilisations: Number(jour[0]?.utilisations ?? 0) },
       utilisations: utilisations.map((u) => ({
         id: String(u.id),
@@ -259,19 +556,26 @@ cartesLieuRouter.get(
   })
 );
 
-// PATCH /api/cartes-lieu/:id — libellé, lieu, effet, plafonds, expiration, notes (le solde passe par /mouvement)
+// PATCH /api/cartes-lieu/:id — libellé, lieu, effet, plafonds, expiration, notes (le solde passe par /mouvement). Le
+// lieu ne change que pour une carte en stock (§ 3) : une carte déjà à un lieu est d'abord remise en stock, geste tracé.
 cartesLieuRouter.patch(
   "/:id",
   requirePerm("cartes_lieu.edit"),
-  asynchrone(async (req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const id = z.coerce.number().int().parse(req.params.id);
-    const d = corpsCarte.parse(req.body);
-    await lieuExiste(d.lieuId);
-    const c = await prisma.carteLieu.findUnique({ where: { id }, select: { soldeCents: true } });
+    // Lieu vide : la carte reste en stock
+    const d = corpsCarte.extend({ lieuId: z.number().int().positive().nullable() }).parse(req.body);
+    if (d.lieuId) await lieuExiste(d.lieuId);
+    const c = await prisma.carteLieu.findUnique({ where: { id }, select: { soldeCents: true, lieuId: true, lieu: { select: { enseigne: true } } } });
     if (!c) throw new HttpError(404, "INTROUVABLE");
+    if (c.lieuId != null && c.lieuId !== d.lieuId)
+      throw new HttpError(409, "AUTRE_LIEU", `Cette carte est au lieu « ${c.lieu!.enseigne} » : remettez-la d'abord en stock.`);
     // Une carte qui garde du crédit ne devient pas « offert » : le solde serait perdu sans trace
     if (d.effet === "OFFERT" && c.soldeCents > 0) throw new HttpError(400, "SOLDE_RESTANT", "Retirez d'abord le solde restant de la carte avant de la passer en tirages offerts.");
-    await prisma.carteLieu.update({ where: { id }, data: donnees(d) });
+    await prisma.$transaction(async (db) => {
+      await db.carteLieu.update({ where: { id }, data: donnees(d) });
+      if (c.lieuId == null && d.lieuId) await tracer(db, [id], "LIEU", parDe(req), { lieuId: d.lieuId });
+    });
     res.json({ ok: true });
   })
 );
@@ -302,11 +606,37 @@ cartesLieuRouter.post(
 cartesLieuRouter.post(
   "/:id/desactiver",
   requirePerm("cartes_lieu.edit"),
-  asynchrone(async (req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const id = z.coerce.number().int().parse(req.params.id);
     const { actif } = z.object({ actif: z.boolean() }).parse(req.body);
-    const r = await prisma.carteLieu.updateMany({ where: { id }, data: { desactiveLe: actif ? null : new Date() } });
-    if (!r.count) throw new HttpError(404, "INTROUVABLE");
+    await prisma.$transaction(async (db) => {
+      const r = await db.carteLieu.updateMany({ where: { id }, data: { desactiveLe: actif ? null : new Date() } });
+      if (!r.count) throw new HttpError(404, "INTROUVABLE");
+      await tracer(db, [id], actif ? "REACTIVATION" : "DESACTIVATION", parDe(req));
+    });
+    res.json({ ok: true });
+  })
+);
+
+// POST /api/cartes-lieu/:id/stock { remettreAZero } — retirer la carte de son lieu (§ 3) : retour au stock, refusée par
+// toutes les bornes. Le solde est gardé, ou remis à zéro par un retrait tracé.
+cartesLieuRouter.post(
+  "/:id/stock",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const id = z.coerce.number().int().parse(req.params.id);
+    const { remettreAZero } = z.object({ remettreAZero: z.boolean().default(false) }).parse(req.body);
+    await prisma.$transaction(async (db) => {
+      const [verrou] = await db.$queryRaw<{ id: number }[]>`SELECT id FROM cartes_lieu WHERE id = ${id} FOR UPDATE`;
+      if (!verrou) throw new HttpError(404, "INTROUVABLE");
+      const c = await db.carteLieu.findUniqueOrThrow({ where: { id }, select: { lieuId: true, soldeCents: true } });
+      if (c.lieuId == null) throw new HttpError(409, "DEJA_EN_STOCK", "Cette carte est déjà en stock.");
+      const retire = remettreAZero ? c.soldeCents : 0;
+      await db.carteLieu.update({ where: { id }, data: { lieuId: null, ...(retire ? { soldeCents: 0 } : {}) } });
+      if (retire > 0)
+        await db.mouvementCarteLieu.create({ data: { carteId: id, montantCents: -retire, soldeApresCents: 0, note: "Retour au stock", parId: parDe(req) } });
+      await tracer(db, [id], "STOCK", parDe(req), { lieuId: c.lieuId, soldeRetireCents: retire });
+    });
     res.json({ ok: true });
   })
 );
