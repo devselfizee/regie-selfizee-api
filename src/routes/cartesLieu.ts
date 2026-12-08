@@ -11,6 +11,32 @@ import { formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireNumero, normaliser
 // solde, plafonds, désactivation, historique des utilisations et des mouvements. Monté sous /api/cartes-lieu.
 export const cartesLieuRouter = Router();
 
+/**
+ * Compte client (realm « regie ») : les cartes de ses lieux seulement, en lecture, et la désactivation (carte perdue).
+ * Le stock, les lots, l'entrée des cartes, les crédits et le retour au stock sont réservés à Selfizee (nous encaissons
+ * tout, avenant « gestion des cartes » § 9). Les salariés voient toutes les cartes : c'est un outil d'exploitation.
+ */
+export const lieuxClient = (u: UtilisateurRequest["utilisateur"]) => (u?.compte === "REGIE" ? u.lieuIds : null);
+
+export function routeClientPermise(methode: string, chemin: string) {
+  if (methode === "GET") return chemin === "/" || chemin === "/inconnues" || chemin === "/stats" || /^\/\d+$/.test(chemin);
+  return methode === "POST" && /^\/\d+\/desactiver$/.test(chemin);
+}
+
+cartesLieuRouter.use((req, _res, next) => {
+  if (lieuxClient((req as UtilisateurRequest).utilisateur) && !routeClientPermise(req.method, req.path))
+    return next(new HttpError(403, "RESERVE_SELFIZEE", "Réservé à Selfizee."));
+  next();
+});
+
+/** 404 si la carte n'existe pas ou n'est pas à un lieu du compte client */
+async function carteVisible(req: UtilisateurRequest, id: number) {
+  const lieux = lieuxClient(req.utilisateur);
+  if (!lieux) return;
+  const c = await prisma.carteLieu.findUnique({ where: { id }, select: { lieuId: true } });
+  if (!c || c.lieuId == null || !lieux.includes(c.lieuId)) throw new HttpError(404, "INTROUVABLE");
+}
+
 // Nuit d'exploitation en cours (12 h à 12 h, heure de Paris) : plafonds et validité des cartes
 const aujourdhui = () => nuitExploitation(new Date());
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
@@ -51,10 +77,11 @@ function where(f: z.infer<typeof filtres>): Prisma.CarteLieuWhereInput {
 // GET /api/cartes-lieu?q=&lieuId=&lotId=&etat=&page= — 100 par page, les dernières créées d'abord
 cartesLieuRouter.get(
   "/",
-  asynchrone(async (req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const f = filtres.parse(req.query);
     const parPage = 100;
-    const w = where(f);
+    const lieux = lieuxClient(req.utilisateur);
+    const w: Prisma.CarteLieuWhereInput = lieux ? { AND: [where(f), { lieuId: { in: lieux } }] } : where(f);
     const [total, cartes] = await Promise.all([
       prisma.carteLieu.count({ where: w }),
       prisma.carteLieu.findMany({
@@ -106,8 +133,10 @@ const ligne = (c: Prisma.CarteLieuGetPayload<{ include: { lieu: { select: { id: 
 // la façon simple de connaître l'UID d'une nouvelle carte, la présenter une fois à la borne du lieu.
 cartesLieuRouter.get(
   "/inconnues",
-  asynchrone(async (req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const { lieuId } = z.object({ lieuId: z.coerce.number().int().optional() }).parse(req.query);
+    const lieux = lieuxClient(req.utilisateur);
+    if (lieux && (!lieuId || !lieux.includes(lieuId))) return res.json([]);
     const depuis = new Date(Date.now() - 30 * 86_400_000);
     const lignes = await prisma.utilisationCarteLieu.findMany({
       where: { carteId: null, raison: "INCONNUE", uid: { not: null }, horodatage: { gte: depuis }, ...(lieuId ? { lieuId } : {}) },
@@ -481,12 +510,50 @@ cartesLieuRouter.post(
   })
 );
 
+// GET /api/cartes-lieu/stats?lieuId= — chiffres des cartes d'un lieu (avenant « gestion des cartes », § 3, onglet
+// « Cartes » de la fiche du lieu). Le crédit est compté une fois, quand il est vendu ; son utilisation à la borne est
+// une consommation (§ 6). Crédits et restant : cartes actuellement au lieu ; consommé et tirages : utilisations faites
+// aux bornes du lieu.
+cartesLieuRouter.get(
+  "/stats",
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const { lieuId } = z.object({ lieuId: z.coerce.number().int().positive() }).parse(req.query);
+    const lieux = lieuxClient(req.utilisateur);
+    if (lieux && !lieux.includes(lieuId)) throw new HttpError(404, "INTROUVABLE");
+    const jourJ = ymd(aujourdhui());
+    const [[cartes], credits, [conso]] = await Promise.all([
+      prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; utilisees: bigint; restant: bigint | null }[]>`
+        SELECT count(*) total,
+          count(*) FILTER (WHERE desactive_le IS NULL AND (expire_le IS NULL OR expire_le >= ${jourJ}::date)) actives,
+          count(*) FILTER (WHERE desactive_le IS NOT NULL) desactivees,
+          count(*) FILTER (WHERE EXISTS (SELECT 1 FROM utilisations_carte_lieu u WHERE u.carte_id = c.id AND u.accepte AND u.annulee_le IS NULL)) utilisees,
+          sum(solde_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant
+        FROM cartes_lieu c WHERE lieu_id = ${lieuId}`,
+      prisma.$queryRaw<{ origine: "VENDU" | "OFFERT" | "TEST" | null; cents: bigint }[]>`
+        SELECT m.origine, sum(m.montant_cents) cents FROM mouvements_carte_lieu m JOIN cartes_lieu c ON c.id = m.carte_id
+        WHERE c.lieu_id = ${lieuId} AND m.montant_cents > 0 GROUP BY m.origine`,
+      prisma.$queryRaw<{ consomme: bigint | null; tirages_payes: bigint | null; tirages_offerts: bigint | null; utilisations: bigint }[]>`
+        SELECT sum(montant_debite_cents) consomme, sum(nb) FILTER (WHERE effet = 'DEBITE') tirages_payes,
+          sum(nb) FILTER (WHERE effet = 'OFFERT') tirages_offerts, count(*) utilisations
+        FROM utilisations_carte_lieu WHERE lieu_id = ${lieuId} AND carte_id IS NOT NULL AND accepte AND annulee_le IS NULL`,
+    ]);
+    const credit = (o: "VENDU" | "OFFERT" | "TEST" | null) => Number(credits.find((c) => c.origine === o)?.cents ?? 0);
+    res.json({
+      cartes: { total: Number(cartes.total), actives: Number(cartes.actives), desactivees: Number(cartes.desactivees), utilisees: Number(cartes.utilisees) },
+      // Crédits saisis avant le 08/12/2026 : sans origine
+      credit: { vendu: credit("VENDU"), offert: credit("OFFERT"), test: credit("TEST"), sansOrigine: credit(null), consomme: Number(conso.consomme ?? 0), restant: Number(cartes.restant ?? 0) },
+      tirages: { payes: Number(conso.tirages_payes ?? 0), offerts: Number(conso.tirages_offerts ?? 0), utilisations: Number(conso.utilisations) },
+    });
+  })
+);
+
 // GET /api/cartes-lieu/:id — la carte (avec le jeton de son QR code), ses 200 dernières utilisations (avec leur vente),
 // ses mouvements et l'historique de ses gestes (entrée, lieu, retour au stock, désactivation)
 cartesLieuRouter.get(
   "/:id",
-  asynchrone(async (req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const id = z.coerce.number().int().parse(req.params.id);
+    await carteVisible(req, id);
     const c = await prisma.carteLieu.findUnique({
       where: { id },
       include: { lieu: { select: { id: true, enseigne: true } }, lot: { select: { id: true, nom: true } }, creePar: { select: { prenom: true, nom: true } } },
@@ -609,6 +676,7 @@ cartesLieuRouter.post(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const id = z.coerce.number().int().parse(req.params.id);
     const { actif } = z.object({ actif: z.boolean() }).parse(req.body);
+    await carteVisible(req, id);
     await prisma.$transaction(async (db) => {
       const r = await db.carteLieu.updateMany({ where: { id }, data: { desactiveLe: actif ? null : new Date() } });
       if (!r.count) throw new HttpError(404, "INTROUVABLE");

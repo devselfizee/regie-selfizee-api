@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { annulationHorsDelai, deciderCarte, finUid, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
-import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, messageUidExistant } from "../src/routes/cartesLieu.js";
+import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, messageUidExistant, routeClientPermise } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
@@ -214,4 +214,17 @@ describe("numéro, jeton et lots", () => {
     expect(corpsAssocier.safeParse({ lieuId: 7 }).success).toBe(false);
   });
   it("doublon d'une carte en stock", () => expect(messageUidExistant(null, true)).toBe("Cette carte est déjà enregistrée, en stock."));
+});
+
+describe("cartes vues par un compte client", () => {
+  it("un compte client est limité à ses lieux ; un salarié voit toutes les cartes", () => {
+    expect(lieuxClient({ compte: "REGIE", lieuIds: [7, 9] } as never)).toEqual([7, 9]);
+    expect(lieuxClient({ compte: "REGIE", lieuIds: [] } as never)).toEqual([]);
+    expect(lieuxClient({ compte: "KONITYS", lieuIds: [7] } as never)).toBeNull();
+  });
+  it("lecture et désactivation seulement : ni stock, ni lots, ni crédit, ni entrée de cartes", () => {
+    for (const [m, c] of [["GET", "/"], ["GET", "/inconnues"], ["GET", "/stats"], ["GET", "/12"], ["POST", "/12/desactiver"]]) expect(routeClientPermise(m, c)).toBe(true);
+    for (const [m, c] of [["GET", "/lots"], ["GET", "/lots/3/export"], ["POST", "/"], ["POST", "/associer"], ["POST", "/12/mouvement"], ["POST", "/12/stock"], ["PATCH", "/12"], ["POST", "/lots/3/import"]])
+      expect(routeClientPermise(m, c)).toBe(false);
+  });
 });
