@@ -40,8 +40,8 @@ Ce que la Régie vérifie, dans cet ordre :
 7. pour une carte qui débite, le solde couvre tout le montant, sinon `SOLDE_INSUFFISANT`. Il n'y a pas de débit
    partiel.
 
-**Nuit d'exploitation** : de 6 h à 6 h, heure de Paris. Une soirée qui passe minuit compte pour une seule nuit,
-pour les plafonds comme pour la date de fin de validité (une carte valable jusqu'au 23 passe jusqu'au 24 à 6 h).
+**Nuit d'exploitation** : de 12 h à 12 h, heure de Paris (6 h à 6 h jusqu'au 08/12/2026). Une soirée qui passe minuit compte pour une seule nuit,
+pour les plafonds comme pour la date de fin de validité (une carte valable jusqu'au 23 passe jusqu'au 24 à 12 h).
 
 Réponses :
 

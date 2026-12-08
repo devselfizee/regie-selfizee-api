@@ -50,18 +50,22 @@ describe("décision pour une carte présentée", () => {
     // Borne en stock : aucun lieu
     expect(deciderCarte(carte, { ...demande, lieuBorne: null })).toEqual({ ok: false, raison: "LIEU" });
   });
-  it("valable jusqu'à la fin de la nuit d'expiration : 6 h le lendemain, heure de Paris", () => {
+  it("valable jusqu'à la fin de la nuit d'expiration : 12 h le lendemain, heure de Paris", () => {
     const expireLe = new Date("2026-11-23T00:00:00Z");
     expect(deciderCarte({ ...carte, expireLe }, demande).ok).toBe(true);
-    // 00 h 30 et 5 h 59 à Paris le 24 : encore la nuit du 23 ; 6 h : expirée
+    // 00 h 30 et 11 h 59 à Paris le 24 : encore la nuit du 23 ; 12 h : expirée
     expect(deciderCarte({ ...carte, expireLe }, { ...demande, maintenant: new Date("2026-11-23T23:30:00Z") }).ok).toBe(true);
-    expect(deciderCarte({ ...carte, expireLe }, { ...demande, maintenant: new Date("2026-11-24T04:59:00Z") }).ok).toBe(true);
-    expect(deciderCarte({ ...carte, expireLe }, { ...demande, maintenant: new Date("2026-11-24T05:00:00Z") })).toEqual({ ok: false, raison: "EXPIREE" });
+    expect(deciderCarte({ ...carte, expireLe }, { ...demande, maintenant: new Date("2026-11-24T10:59:00Z") }).ok).toBe(true);
+    expect(deciderCarte({ ...carte, expireLe }, { ...demande, maintenant: new Date("2026-11-24T11:00:00Z") })).toEqual({ ok: false, raison: "EXPIREE" });
   });
-  it("la nuit d'exploitation passe minuit et bascule à 6 h", () => {
+  it("la nuit d'exploitation passe minuit et bascule à 12 h", () => {
     expect(nuitExploitation(new Date("2026-11-23T22:15:00Z")).toISOString().slice(0, 10)).toBe("2026-11-23");
     expect(nuitExploitation(new Date("2026-11-24T03:00:00Z")).toISOString().slice(0, 10)).toBe("2026-11-23");
-    expect(nuitExploitation(new Date("2026-11-24T05:00:00Z")).toISOString().slice(0, 10)).toBe("2026-11-24");
+    expect(nuitExploitation(new Date("2026-11-24T10:59:00Z")).toISOString().slice(0, 10)).toBe("2026-11-23");
+    expect(nuitExploitation(new Date("2026-11-24T11:00:00Z")).toISOString().slice(0, 10)).toBe("2026-11-24");
+    // Après-midi du 23 à Paris (14 h) : déjà la nuit du 23 ; matin du 23 (10 h) : encore celle du 22
+    expect(nuitExploitation(new Date("2026-11-23T13:00:00Z")).toISOString().slice(0, 10)).toBe("2026-11-23");
+    expect(nuitExploitation(new Date("2026-11-23T09:00:00Z")).toISOString().slice(0, 10)).toBe("2026-11-22");
   });
   it("plafond en nombre d'utilisations, pour les deux effets", () => {
     const limitee = { ...carte, plafondJourUtilisations: 2 };

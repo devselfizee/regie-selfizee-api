@@ -5,13 +5,13 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
-import { normaliserUid, nuitExploitation } from "../cartes/cartesLieu.js";
+import { HEURE_BASCULE_NUIT, normaliserUid, nuitExploitation } from "../cartes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare, avenant du 23/11/2026, docs/avenant-cartes-lieu.md) : enregistrement des cartes,
 // solde, plafonds, désactivation, historique des utilisations et des mouvements. Monté sous /api/cartes-lieu.
 export const cartesLieuRouter = Router();
 
-// Nuit d'exploitation en cours (6 h à 6 h, heure de Paris) : plafonds et validité, comme pour les bornes
+// Nuit d'exploitation en cours (12 h à 12 h, heure de Paris) : plafonds et validité des cartes
 const aujourdhui = () => nuitExploitation(new Date());
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
@@ -220,7 +220,7 @@ cartesLieuRouter.get(
       prisma.$queryRaw<{ cents: bigint | null; tirages: bigint | null; utilisations: bigint }[]>`
         SELECT sum(montant_debite_cents) cents, sum(nb) tirages, count(*) utilisations FROM utilisations_carte_lieu
         WHERE carte_id = ${id} AND accepte AND annulee_le IS NULL
-          AND ((horodatage AT TIME ZONE 'Europe/Paris') - interval '6 hours')::date = ${ymd(aujourdhui())}::date`,
+          AND ((horodatage AT TIME ZONE 'Europe/Paris') - make_interval(hours => ${HEURE_BASCULE_NUIT}::int))::date = ${ymd(aujourdhui())}::date`,
     ]);
     // Ventes envoyées par la borne avec carte_utilisation_id
     const ventes = utilisations.length

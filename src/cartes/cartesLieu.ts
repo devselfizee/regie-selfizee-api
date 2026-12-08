@@ -30,11 +30,14 @@ export function normaliserUid(v: string): string | null {
 }
 
 /**
- * Nuit d'exploitation (avenant v2, § 2 bis) : de 6 h à 6 h, heure de Paris. Une soirée qui passe minuit reste sur la
+ * Nuit d'exploitation (avenant v2, § 2 bis) : de 12 h à 12 h, heure de Paris (décidé le 08/12/2026, avenant « gestion
+ * des cartes » § 0 point 6 ; c'était 6 h). Une soirée qui passe minuit reste sur la
  * nuit du jour où elle a commencé. Rendue à minuit UTC, comme une colonne @db.Date. La requête des plafonds
- * (utiliserCarte) reprend ces 6 heures.
+ * (utiliserCarte) et la fiche de la carte reprennent HEURE_BASCULE_NUIT. Propre aux cartes : les statistiques et la
+ * supervision gardent leur journée de 6 h à 6 h.
  */
-export const nuitExploitation = (instant: Date) => jourEtHeureLocaux(new Date(instant.getTime() - 6 * 3_600_000)).jour;
+export const HEURE_BASCULE_NUIT = 12;
+export const nuitExploitation = (instant: Date) => jourEtHeureLocaux(new Date(instant.getTime() - HEURE_BASCULE_NUIT * 3_600_000)).jour;
 
 /**
  * Montant le plus haut qu'une commande de nb tirages peut coûter avec ces grilles : nb fois le prix unitaire le plus
@@ -181,12 +184,12 @@ export async function utiliserCarte(borneId: number, d: DemandeUtilisation, main
 
       let dejaJour = { cents: 0, tirages: 0, utilisations: 0 };
       if (carte && (carte.plafondJourCents != null || carte.plafondJourTirages != null || carte.plafondJourUtilisations != null)) {
-        // Nuit d'exploitation en cours : de 6 h à 6 h, heure de Paris (nuitExploitation)
+        // Nuit d'exploitation en cours : de 12 h à 12 h, heure de Paris (nuitExploitation)
         const nuit = nuitExploitation(maintenant).toISOString().slice(0, 10);
         const [s] = await db.$queryRaw<{ cents: bigint | null; tirages: bigint | null; utilisations: bigint }[]>`
           SELECT sum(montant_debite_cents) cents, sum(nb) tirages, count(*) utilisations FROM utilisations_carte_lieu
           WHERE carte_id = ${carte.id} AND accepte AND annulee_le IS NULL
-            AND ((horodatage AT TIME ZONE 'Europe/Paris') - interval '6 hours')::date = ${nuit}::date`;
+            AND ((horodatage AT TIME ZONE 'Europe/Paris') - make_interval(hours => ${HEURE_BASCULE_NUIT}::int))::date = ${nuit}::date`;
         dejaJour = { cents: Number(s?.cents ?? 0), tirages: Number(s?.tirages ?? 0), utilisations: Number(s?.utilisations ?? 0) };
       }
 
