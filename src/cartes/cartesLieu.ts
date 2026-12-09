@@ -51,6 +51,19 @@ export const nouveauJeton = () => randomBytes(18).toString("base64url");
 /** Jeton fourni par l'imprimeur (import CSV) : 20 à 64 caractères sûrs dans une adresse */
 export const jetonValide = (v: string) => /^[A-Za-z0-9_-]{20,64}$/.test(v);
 
+/**
+ * Ce que le personnel du lieu saisit ou scanne pour retrouver une carte : le lien du QR code (…/c/<jeton>), le jeton
+ * seul, ou le numéro imprimé (SZ-004127, 4127). null si ce n'est rien de tout ça.
+ */
+export function lireReferenceCarte(v: string): { jeton: string } | { numero: number } | null {
+  const t = v.trim();
+  const lien = /\/c\/([A-Za-z0-9_-]+)/.exec(t);
+  if (lien) return jetonValide(lien[1]) ? { jeton: lien[1] } : null;
+  if (jetonValide(t)) return { jeton: t };
+  const numero = lireNumero(t);
+  return numero ? { numero } : null;
+}
+
 export interface LigneCsvCarte {
   ligne: number;
   uid: string;
@@ -145,7 +158,7 @@ export const montantMaxCommande = (grilles: Pick<Grille, "paliers" | "plusUnCent
 /** Les 4 derniers caractères d'un UID (journal, écrans où l'UID complet n'est pas utile) */
 export const finUid = (uid: string) => `…${uid.slice(-4)}`;
 
-type CarteDecision = Pick<CarteLieu, "lieuId" | "effet" | "soldeCents" | "plafondJourCents" | "plafondJourTirages" | "plafondJourUtilisations" | "expireLe" | "validiteFinLe" | "desactiveLe">;
+type CarteDecision = Pick<CarteLieu, "lieuId" | "effet" | "soldeCents" | "plafondJourCents" | "plafondJourTirages" | "plafondJourUtilisations" | "expireLe" | "validiteFinLe" | "activationRequise" | "activeeLe" | "desactiveLe">;
 
 export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number } | { ok: false; raison: RaisonRefusCarte };
 
@@ -161,6 +174,8 @@ export function deciderCarte(
   // Carte en stock (chez nous, à aucun lieu) : refusée comme une carte inconnue (avenant « gestion des cartes », § 2 ;
   // la raison STOCK attend l'accord de l'équipe borne)
   if (!carte || carte.lieuId == null) return { ok: false, raison: "INCONNUE" };
+  // Carte à activer (mode B) pas encore activée par le lieu : de même, en attendant la raison NON_ACTIVEE
+  if (carte.activationRequise && !carte.activeeLe) return { ok: false, raison: "INCONNUE" };
   if (carte.desactiveLe) return { ok: false, raison: "DESACTIVEE" };
   const fin = finValidite(carte);
   if (fin && nuitExploitation(c.maintenant ?? new Date()).getTime() > fin.getTime()) return { ok: false, raison: "EXPIREE" };

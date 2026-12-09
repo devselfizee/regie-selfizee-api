@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { annulationHorsDelai, deciderCarte, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
+import { annulationHorsDelai, deciderCarte, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, lireReferenceCarte, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
 import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
 
@@ -15,6 +15,8 @@ const carte = {
   plafondJourUtilisations: null as number | null,
   expireLe: null as Date | null,
   validiteFinLe: null as Date | null,
+  activationRequise: false,
+  activeeLe: null as Date | null,
   desactiveLe: null as Date | null,
 };
 const demande = { lieuBorne: 7, montantCents: 650, nb: 2, dejaJour: { cents: 0, tirages: 0, utilisations: 0 }, maintenant: new Date("2026-11-23T22:15:00Z") };
@@ -260,5 +262,31 @@ describe("validité relative (point 9)", () => {
     expect(validiteRelative.safeParse({ duree: 121, unite: "MOIS" }).success).toBe(false);
     expect(validiteRelative.safeParse({ duree: 365, unite: "NUITS" }).success).toBe(true);
     expect(validiteRelative.safeParse({ duree: 0, unite: "NUITS" }).success).toBe(false);
+  });
+});
+
+describe("cartes à activer (mode B)", () => {
+  it("refusée à la borne tant qu'elle n'est pas activée", () => {
+    expect(deciderCarte({ ...carte, activationRequise: true }, demande)).toEqual({ ok: false, raison: "INCONNUE" });
+    expect(deciderCarte({ ...carte, activationRequise: true, activeeLe: new Date("2026-11-23T20:00:00Z") }, demande).ok).toBe(true);
+  });
+  it("retrouvée par le lien du QR code, le jeton ou le numéro", () => {
+    const jeton = "Ab3_dEf-GhIjKlMnOpQrStUv";
+    expect(lireReferenceCarte(`https://cartes.example/c/${jeton}?x=1`)).toEqual({ jeton });
+    expect(lireReferenceCarte(jeton)).toEqual({ jeton });
+    expect(lireReferenceCarte("SZ-004127")).toEqual({ numero: 4127 });
+    expect(lireReferenceCarte(" 4127 ")).toEqual({ numero: 4127 });
+    expect(lireReferenceCarte("https://cartes.example/c/court")).toBeNull();
+    expect(lireReferenceCarte("bonjour")).toBeNull();
+  });
+  it("le compte client peut retrouver et activer les cartes de ses lieux, rien d'autre", () => {
+    expect(routeClientPermise("GET", "/trouver")).toBe(true);
+    expect(routeClientPermise("POST", "/12/activer")).toBe(true);
+    expect(routeClientPermise("POST", "/activer")).toBe(false);
+    expect(routeClientPermise("POST", "/12/mouvement")).toBe(false);
+  });
+  it("lot : pas d'activation par défaut", () => {
+    expect(corpsLot.parse({ nom: "Comptoir", effet: "DEBITE" }).activationRequise).toBe(false);
+    expect(corpsLot.parse({ nom: "Comptoir", effet: "DEBITE", soldeInitialCents: 1000, origineSolde: "VENDU", activationRequise: true }).activationRequise).toBe(true);
   });
 });

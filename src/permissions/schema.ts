@@ -142,6 +142,7 @@ const GROUPES: Groupe[] = [
       { key: "codes_remise.edit", label: "Générer, désactiver et supprimer des codes de remise" },
       { key: "cartes_lieu.view", label: "Voir les cartes sans contact des lieux", description: "UID, solde, plafonds et historique des cartes Mifare présentées aux bornes." },
       { key: "cartes_lieu.edit", label: "Gérer les cartes sans contact des lieux", description: "Enregistrer une carte, la recharger ou en retirer du crédit, régler ses plafonds, la désactiver." },
+      { key: "cartes_lieu.activer", label: "Activer les cartes du lieu", description: "Page « Activer une carte » : le personnel du lieu active une carte vendue au comptoir (numéro ou QR code), sa valeur est alors créditée. Pour un compte client : les cartes de ses lieux seulement." },
     ],
   },
   {

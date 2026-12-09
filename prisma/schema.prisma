@@ -53,23 +53,24 @@ model User {
   updatedAt           DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   // Client : les lieux auxquels il a accès (son périmètre sans lieux.view_any) ; ce qu'il y fait vient de son profil Konitys
-  accesLieux       AccesLieu[]
+  accesLieux         AccesLieu[]
   // Apporteur d'affaires : les lieux qu'il a apportés, avec sa commission
-  apports          ApporteurLieu[]         @relation("Apporteur")
-  apportsCrees     ApporteurLieu[]         @relation("ApportCreePar")
-  lieuxCommercial  Lieu[]                  @relation("LieuCommercial")
-  contratsCrees    ContratCommission[]
-  ajustements      ReversementAjustement[]
-  alertesAssignees Alerte[]
-  interventions    Intervention[]
-  auditLogs        AuditLog[]
-  commentaires     CommentaireLieu[]
-  mentions         MentionCommentaire[]
-  grillesTarifs    GrilleTarifs[]
-  cartesTest       CarteTest[]
-  lotsCodesRemise  LotCodesRemise[]
-  cartesLieuCreees CarteLieu[]             @relation("CarteLieuCreePar")
-  mouvementsCartes MouvementCarteLieu[]    @relation("MouvementCarteLieuPar")
+  apports            ApporteurLieu[]         @relation("Apporteur")
+  apportsCrees       ApporteurLieu[]         @relation("ApportCreePar")
+  lieuxCommercial    Lieu[]                  @relation("LieuCommercial")
+  contratsCrees      ContratCommission[]
+  ajustements        ReversementAjustement[]
+  alertesAssignees   Alerte[]
+  interventions      Intervention[]
+  auditLogs          AuditLog[]
+  commentaires       CommentaireLieu[]
+  mentions           MentionCommentaire[]
+  grillesTarifs      GrilleTarifs[]
+  cartesTest         CarteTest[]
+  lotsCodesRemise    LotCodesRemise[]
+  cartesLieuCreees   CarteLieu[]             @relation("CarteLieuCreePar")
+  cartesLieuActivees CarteLieu[]             @relation("CarteLieuActiveePar")
+  mouvementsCartes   MouvementCarteLieu[]    @relation("MouvementCarteLieuPar")
 
   photosCles      LieuPhotoCles[]  @relation("PhotosClesAuteur")
   evenementsLieu  EvenementLieu[]  @relation("EvenementsLieuAuteur")
@@ -2038,6 +2039,14 @@ model CarteLieu {
   validiteUnite           UniteValiditeCarte? @map("validite_unite")
   validiteDebutLe         DateTime?           @map("validite_debut_le") @db.Timestamptz(3)
   validiteFinLe           DateTime?           @map("validite_fin_le") @db.Date
+  // Mode B, carte à activer (avenant « gestion des cartes », § 4) : confiée au lieu mais refusée aux bornes tant que le
+  // personnel du lieu (ou Selfizee) ne l'a pas activée. Sa valeur prévue n'est créditée qu'à l'activation, avec son
+  // origine : un stock volé ne vaut rien, et c'est l'activation qui fait entrer la vente dans le CA.
+  activationRequise       Boolean             @default(false) @map("activation_requise")
+  valeurActivationCents   Int                 @default(0) @map("valeur_activation_cents")
+  origineActivation       OrigineCreditCarte? @map("origine_activation")
+  activeeLe               DateTime?           @map("activee_le") @db.Timestamptz(3)
+  activeeParId            Int?                @map("activee_par_id")
   desactiveLe             DateTime?           @map("desactive_le") @db.Timestamptz(3)
   notes                   String?
   creeParId               Int?                @map("cree_par_id")
@@ -2047,6 +2056,7 @@ model CarteLieu {
   lieu         Lieu?                  @relation(fields: [lieuId], references: [id], onDelete: Restrict)
   lot          LotCartesLieu?         @relation(fields: [lotId], references: [id], onDelete: SetNull)
   creePar      User?                  @relation("CarteLieuCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
+  activeePar   User?                  @relation("CarteLieuActiveePar", fields: [activeeParId], references: [id], onDelete: SetNull)
   utilisations UtilisationCarteLieu[]
   mouvements   MouvementCarteLieu[]
 
@@ -2077,6 +2087,8 @@ model LotCartesLieu {
   expireLe                DateTime?           @map("expire_le") @db.Date
   validiteDuree           Int?                @map("validite_duree")
   validiteUnite           UniteValiditeCarte? @map("validite_unite")
+  // Mode B : cartes à activer par le lieu, le solde de départ étant leur valeur prévue
+  activationRequise       Boolean             @default(false) @map("activation_requise")
   notes                   String?
   createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt               DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)

@@ -4,8 +4,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
-import { requirePerm } from "../middleware/permissions.js";
-import { finValidite, finValiditeRelative, formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
+import { requireAnyPerm, requirePerm } from "../middleware/permissions.js";
+import { finValidite, finValiditeRelative, formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireReferenceCarte, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare, avenant du 23/11/2026, docs/avenant-cartes-lieu.md) : enregistrement des cartes,
 // solde, plafonds, désactivation, historique des utilisations et des mouvements. Monté sous /api/cartes-lieu.
@@ -19,8 +19,9 @@ export const cartesLieuRouter = Router();
 export const lieuxClient = (u: UtilisateurRequest["utilisateur"]) => (u?.compte === "REGIE" ? u.lieuIds : null);
 
 export function routeClientPermise(methode: string, chemin: string) {
-  if (methode === "GET") return chemin === "/" || chemin === "/inconnues" || chemin === "/stats" || /^\/\d+$/.test(chemin);
-  return methode === "POST" && /^\/\d+\/desactiver$/.test(chemin);
+  if (methode === "GET") return chemin === "/" || chemin === "/inconnues" || chemin === "/stats" || chemin === "/trouver" || /^\/\d+$/.test(chemin);
+  // Désactiver (carte perdue) et activer (mode B, droit cartes_lieu.activer) une carte de ses lieux
+  return methode === "POST" && /^\/\d+\/(desactiver|activer)$/.test(chemin);
 }
 
 cartesLieuRouter.use((req, _res, next) => {
@@ -42,17 +43,23 @@ const aujourdhui = () => nuitExploitation(new Date());
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 // stock : carte chez nous, à aucun lieu (avenant « gestion des cartes » du 07/12/2026, § 2), refusée par toutes les bornes
-type Etat = "stock" | "active" | "expiree" | "desactivee";
-const etat = (c: { lieuId: number | null; desactiveLe: Date | null; expireLe: Date | null; validiteFinLe: Date | null }): Etat => {
+// a_activer : confiée au lieu, refusée aux bornes tant qu'elle n'est pas activée (mode B, § 4)
+type Etat = "stock" | "a_activer" | "active" | "expiree" | "desactivee";
+type CarteEtat = { lieuId: number | null; desactiveLe: Date | null; expireLe: Date | null; validiteFinLe: Date | null; activationRequise: boolean; activeeLe: Date | null };
+const etat = (c: CarteEtat): Etat => {
   const fin = finValidite(c);
-  return c.desactiveLe ? "desactivee" : c.lieuId == null ? "stock" : fin && fin < aujourdhui() ? "expiree" : "active";
+  if (c.desactiveLe) return "desactivee";
+  if (c.lieuId == null) return "stock";
+  if (c.activationRequise && !c.activeeLe) return "a_activer";
+  return fin && fin < aujourdhui() ? "expiree" : "active";
 };
+const activeeOuSansActivation: Prisma.CarteLieuWhereInput = { OR: [{ activationRequise: false }, { activeeLe: { not: null } }] };
 
 const filtres = z.object({
   q: z.string().trim().optional(),
   lieuId: z.coerce.number().int().optional(),
   lotId: z.coerce.number().int().optional(),
-  etat: z.enum(["stock", "active", "expiree", "desactivee"]).optional(),
+  etat: z.enum(["stock", "a_activer", "active", "expiree", "desactivee"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
 });
 
@@ -62,12 +69,21 @@ function where(f: z.infer<typeof filtres>): Prisma.CarteLieuWhereInput {
   const numero = f.q ? lireNumero(f.q) : null;
   const parEtat: Record<Etat, Prisma.CarteLieuWhereInput> = {
     stock: { desactiveLe: null, lieuId: null },
+    a_activer: { desactiveLe: null, lieuId: { not: null }, activationRequise: true, activeeLe: null },
     active: {
       desactiveLe: null,
       lieuId: { not: null },
-      AND: [{ OR: [{ expireLe: null }, { expireLe: { gte: aujourdhui() } }] }, { OR: [{ validiteFinLe: null }, { validiteFinLe: { gte: aujourdhui() } }] }],
+      AND: [
+        activeeOuSansActivation,
+        { OR: [{ expireLe: null }, { expireLe: { gte: aujourdhui() } }] },
+        { OR: [{ validiteFinLe: null }, { validiteFinLe: { gte: aujourdhui() } }] },
+      ],
     },
-    expiree: { desactiveLe: null, lieuId: { not: null }, OR: [{ expireLe: { lt: aujourdhui() } }, { validiteFinLe: { lt: aujourdhui() } }] },
+    expiree: {
+      desactiveLe: null,
+      lieuId: { not: null },
+      AND: [activeeOuSansActivation, { OR: [{ expireLe: { lt: aujourdhui() } }, { validiteFinLe: { lt: aujourdhui() } }] }],
+    },
     desactivee: { desactiveLe: { not: null } },
   };
   return {
@@ -109,6 +125,8 @@ cartesLieuRouter.get(
       parPage,
       lignes: cartes.map(({ utilisations, _count, ...c }) => ({
         ...ligne(c),
+        // L'UID n'est jamais montré au lieu (avenant « gestion des cartes », § 1) : il suffirait à copier la carte
+        ...(lieux ? { uid: null } : {}),
         nbUtilisations: _count.utilisations,
         derniereUtilisation: utilisations[0]?.horodatage ?? null,
       })),
@@ -134,6 +152,11 @@ const ligne = (c: Prisma.CarteLieuGetPayload<{ include: { lieu: { select: { id: 
   validiteFinLe: c.validiteFinLe ? ymd(c.validiteFinLe) : null,
   // Fin effective, la plus proche des deux
   finValidite: (() => { const f = finValidite(c); return f ? ymd(f) : null; })(),
+  // Mode B : valeur créditée à l'activation, et son origine
+  activationRequise: c.activationRequise,
+  valeurActivationCents: c.valeurActivationCents,
+  origineActivation: c.origineActivation,
+  activeeLe: c.activeeLe,
   desactiveLe: c.desactiveLe,
   notes: c.notes,
   lieu: c.lieu,
@@ -147,8 +170,8 @@ cartesLieuRouter.get(
   "/inconnues",
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const { lieuId } = z.object({ lieuId: z.coerce.number().int().optional() }).parse(req.query);
-    const lieux = lieuxClient(req.utilisateur);
-    if (lieux && (!lieuId || !lieux.includes(lieuId))) return res.json([]);
+    // Liste faite pour enregistrer une carte par son UID : réservée à Selfizee, l'UID n'est pas montré au lieu (§ 1)
+    if (lieuxClient(req.utilisateur)) return res.json([]);
     const depuis = new Date(Date.now() - 30 * 86_400_000);
     const lignes = await prisma.utilisationCarteLieu.findMany({
       where: { carteId: null, raison: "INCONNUE", uid: { not: null }, horodatage: { gte: depuis }, ...(lieuId ? { lieuId } : {}) },
@@ -213,7 +236,13 @@ const origine = z.enum(["VENDU", "OFFERT", "TEST"]);
 const MESSAGE_ORIGINE = "Indiquez l'origine du crédit : vendu, offert ou test.";
 
 export const corpsCreation = corpsCarte
-  .extend({ uid: uidValide, soldeInitialCents: z.number().int().min(0).max(1_000_000).optional(), origineSolde: origine.nullable().optional() })
+  .extend({
+    uid: uidValide,
+    soldeInitialCents: z.number().int().min(0).max(1_000_000).optional(),
+    origineSolde: origine.nullable().optional(),
+    // Mode B : le solde de départ devient la valeur créditée à l'activation
+    activationRequise: z.boolean().optional(),
+  })
   .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
 
 export const corpsMouvement = z
@@ -250,7 +279,7 @@ async function demarrerValidite(db: Db, ids: number[], maintenant = new Date()) 
       validiteDuree: { not: null },
       validiteUnite: { not: null },
       lieuId: { not: null },
-      OR: [{ effet: "OFFERT" }, { mouvements: { some: { montantCents: { gt: 0 } } } }],
+      AND: [activeeOuSansActivation, { OR: [{ effet: "OFFERT" }, { mouvements: { some: { montantCents: { gt: 0 } } } }] }],
     },
     select: { id: true, validiteDuree: true, validiteUnite: true },
   });
@@ -276,9 +305,11 @@ async function demarrerValidite(db: Db, ids: number[], maintenant = new Date()) 
 async function entrerCartes(
   db: Db,
   cartes: { uid: string; numero?: number | null; jeton?: string | null }[],
-  o: { lieuId: number | null; lotId: number | null; reglages: Reglages; soldeCents: number; origineSolde: "VENDU" | "OFFERT" | "TEST" | null; parId: number | null }
+  o: { lieuId: number | null; lotId: number | null; reglages: Reglages; soldeCents: number; origineSolde: "VENDU" | "OFFERT" | "TEST" | null; parId: number | null; activation?: boolean }
 ) {
-  const solde = o.reglages.effet === "DEBITE" ? o.soldeCents : 0;
+  const valeur = o.reglages.effet === "DEBITE" ? o.soldeCents : 0;
+  // Carte à activer (mode B) : rien n'est crédité à l'entrée, la valeur l'est à l'activation
+  const solde = o.activation ? 0 : valeur;
   await db.carteLieu.createMany({
     data: cartes.map((c) => ({
       ...o.reglages,
@@ -288,6 +319,7 @@ async function entrerCartes(
       lieuId: o.lieuId,
       lotId: o.lotId,
       soldeCents: solde,
+      ...(o.activation ? { activationRequise: true, valeurActivationCents: valeur, origineActivation: valeur ? o.origineSolde : null } : {}),
       creeParId: o.parId,
     })),
   });
@@ -327,7 +359,7 @@ cartesLieuRouter.post(
     const { lieuId, ...reglages } = donnees(d);
     try {
       const [carte] = await prisma.$transaction((db) =>
-        entrerCartes(db, [{ uid: d.uid }], { lieuId, lotId: null, reglages, soldeCents: d.soldeInitialCents ?? 0, origineSolde: d.origineSolde ?? null, parId: parDe(req) })
+        entrerCartes(db, [{ uid: d.uid }], { lieuId, lotId: null, reglages, soldeCents: d.soldeInitialCents ?? 0, origineSolde: d.origineSolde ?? null, parId: parDe(req), activation: d.activationRequise })
       );
       res.status(201).json({ id: carte.id, uid: carte.uid, numero: formatNumero(carte.numero) });
     } catch (e) {
@@ -353,6 +385,7 @@ export const corpsLot = z
     plafondJourUtilisations: z.number().int().min(1).max(1000).nullable().optional(),
     expireLe: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     validite: validiteRelative.nullable().optional(),
+    activationRequise: z.boolean().default(false),
     notes: z.string().trim().max(2000).nullable().optional(),
   })
   .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
@@ -368,6 +401,7 @@ const donneesLot = (d: z.infer<typeof corpsLot>) => ({
   expireLe: d.expireLe ? new Date(`${d.expireLe}T00:00:00Z`) : null,
   validiteDuree: d.validite?.duree ?? null,
   validiteUnite: d.validite?.unite ?? null,
+  activationRequise: d.activationRequise,
   notes: d.notes || null,
 });
 
@@ -395,6 +429,7 @@ const vueLot = (l: Lot, n?: { total: number; stock: number; auLieu: number; desa
   plafondJourUtilisations: l.plafondJourUtilisations,
   expireLe: l.expireLe ? ymd(l.expireLe) : null,
   validite: l.validiteDuree && l.validiteUnite ? { duree: l.validiteDuree, unite: l.validiteUnite } : null,
+  activationRequise: l.activationRequise,
   notes: l.notes,
   creeLe: l.createdAt,
   cartes: n ?? { total: 0, stock: 0, auLieu: 0, desactivees: 0 },
@@ -471,7 +506,7 @@ cartesLieuRouter.post(
     if (d.lieuId) await lieuExiste(d.lieuId);
     try {
       const [carte] = await prisma.$transaction((db) =>
-        entrerCartes(db, [{ uid: d.uid, numero }], { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req) })
+        entrerCartes(db, [{ uid: d.uid, numero }], { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req), activation: l.activationRequise })
       );
       res.status(201).json({ id: carte.id, uid: carte.uid, numero: formatNumero(carte.numero) });
     } catch (e) {
@@ -512,7 +547,7 @@ cartesLieuRouter.post(
       return res.status(400).json({ error: "IMPORT_REFUSE", message: `${erreurs.length} ligne${erreurs.length > 1 ? "s" : ""} refusée${erreurs.length > 1 ? "s" : ""} : rien n'a été enregistré.`, erreurs: erreurs.slice(0, 200) });
     }
     const creees = await prisma.$transaction(
-      (db) => entrerCartes(db, lignes, { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req) }),
+      (db) => entrerCartes(db, lignes, { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req), activation: l.activationRequise }),
       { timeout: 60_000 }
     );
     res.status(201).json({ creees: creees.length });
@@ -586,11 +621,14 @@ cartesLieuRouter.get(
     if (lieux && !lieux.includes(lieuId)) throw new HttpError(404, "INTROUVABLE");
     const jourJ = ymd(aujourdhui());
     const [[cartes], credits, [conso]] = await Promise.all([
-      prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; utilisees: bigint; restant: bigint | null }[]>`
+      prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; a_activer: bigint; activees: bigint; utilisees: bigint; restant: bigint | null }[]>`
         SELECT count(*) total,
-          count(*) FILTER (WHERE desactive_le IS NULL AND (expire_le IS NULL OR expire_le >= ${jourJ}::date)
+          count(*) FILTER (WHERE desactive_le IS NULL AND (NOT activation_requise OR activee_le IS NOT NULL)
+            AND (expire_le IS NULL OR expire_le >= ${jourJ}::date)
             AND (validite_fin_le IS NULL OR validite_fin_le >= ${jourJ}::date)) actives,
           count(*) FILTER (WHERE desactive_le IS NOT NULL) desactivees,
+          count(*) FILTER (WHERE activation_requise AND activee_le IS NULL AND desactive_le IS NULL) a_activer,
+          count(*) FILTER (WHERE activation_requise AND activee_le IS NOT NULL) activees,
           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM utilisations_carte_lieu u WHERE u.carte_id = c.id AND u.accepte AND u.annulee_le IS NULL)) utilisees,
           sum(solde_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant
         FROM cartes_lieu c WHERE lieu_id = ${lieuId}`,
@@ -604,11 +642,119 @@ cartesLieuRouter.get(
     ]);
     const credit = (o: "VENDU" | "OFFERT" | "TEST" | null) => Number(credits.find((c) => c.origine === o)?.cents ?? 0);
     res.json({
-      cartes: { total: Number(cartes.total), actives: Number(cartes.actives), desactivees: Number(cartes.desactivees), utilisees: Number(cartes.utilisees) },
+      cartes: {
+        total: Number(cartes.total),
+        actives: Number(cartes.actives),
+        desactivees: Number(cartes.desactivees),
+        utilisees: Number(cartes.utilisees),
+        aActiver: Number(cartes.a_activer),
+        activees: Number(cartes.activees),
+      },
       // Crédits saisis avant le 08/12/2026 : sans origine
       credit: { vendu: credit("VENDU"), offert: credit("OFFERT"), test: credit("TEST"), sansOrigine: credit(null), consomme: Number(conso.consomme ?? 0), restant: Number(cartes.restant ?? 0) },
       tirages: { payes: Number(conso.tirages_payes ?? 0), offerts: Number(conso.tirages_offerts ?? 0), utilisations: Number(conso.utilisations) },
     });
+  })
+);
+
+/**
+ * Activation de cartes à activer (mode B, § 4) : la valeur prévue est créditée avec son origine (c'est la vente qui entre
+ * dans le CA), le geste est tracé (qui, quand), la validité relative commence. Seules les cartes à un lieu, actives et
+ * pas encore activées le sont ; les autres sont ignorées. Rend les cartes activées.
+ */
+async function activerCartes(db: Db, ids: number[], parId: number | null, maintenant = new Date()) {
+  if (!ids.length) return [];
+  await db.$queryRaw`SELECT id FROM cartes_lieu WHERE id IN (${Prisma.join(ids)}) FOR UPDATE`;
+  const cartes = await db.carteLieu.findMany({
+    where: { id: { in: ids }, activationRequise: true, activeeLe: null, lieuId: { not: null }, desactiveLe: null },
+    select: { id: true, numero: true, effet: true, soldeCents: true, valeurActivationCents: true, origineActivation: true, lieuId: true },
+  });
+  if (!cartes.length) return [];
+  await db.carteLieu.updateMany({ where: { id: { in: cartes.map((c) => c.id) } }, data: { activeeLe: maintenant, activeeParId: parId } });
+  const creditees = cartes.filter((c) => c.effet === "DEBITE" && c.valeurActivationCents > 0);
+  for (const valeur of new Set(creditees.map((c) => c.valeurActivationCents)))
+    await db.carteLieu.updateMany({ where: { id: { in: creditees.filter((c) => c.valeurActivationCents === valeur).map((c) => c.id) } }, data: { soldeCents: { increment: valeur } } });
+  if (creditees.length)
+    await db.mouvementCarteLieu.createMany({
+      data: creditees.map((c) => ({
+        carteId: c.id,
+        montantCents: c.valeurActivationCents,
+        soldeApresCents: c.soldeCents + c.valeurActivationCents,
+        origine: c.origineActivation,
+        note: "Activation",
+        parId,
+        createdAt: maintenant,
+      })),
+    });
+  for (const c of cartes) await tracer(db, [c.id], "ACTIVATION", parId, { lieuId: c.lieuId, valeurCents: c.effet === "DEBITE" ? c.valeurActivationCents : 0 });
+  await demarrerValidite(db, cartes.map((c) => c.id), maintenant);
+  return cartes;
+}
+
+const dateParis = (d: Date) => d.toLocaleDateString("fr-FR", { timeZone: "Europe/Paris" });
+
+// GET /api/cartes-lieu/trouver?q= — retrouver une carte par le lien de son QR code, son jeton ou son numéro (page
+// « Activer une carte » du personnel du lieu). Un compte client ne trouve que les cartes de ses lieux.
+cartesLieuRouter.get(
+  "/trouver",
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const { q } = z.object({ q: z.string().trim().min(1).max(300) }).parse(req.query);
+    const ref = lireReferenceCarte(q);
+    if (!ref) throw new HttpError(400, "REFERENCE_INVALIDE", "Saisissez le numéro de la carte (SZ-004127) ou scannez son QR code.");
+    const c = await prisma.carteLieu.findUnique({ where: "jeton" in ref ? { jeton: ref.jeton } : { numero: ref.numero }, select: { id: true, lieuId: true } });
+    const lieux = lieuxClient(req.utilisateur);
+    if (!c || (lieux && (c.lieuId == null || !lieux.includes(c.lieuId)))) throw new HttpError(404, "INTROUVABLE", lieux ? "Aucune carte de vos lieux ne porte ce numéro ou ce QR code." : "Aucune carte ne porte ce numéro ou ce QR code.");
+    res.json({ id: c.id });
+  })
+);
+
+// POST /api/cartes-lieu/:id/activer — activer une carte à activer (mode B) : personnel du lieu (droit
+// cartes_lieu.activer, ses lieux seulement) ou Selfizee. Le refus dit pourquoi : le personnel est devant le client.
+cartesLieuRouter.post(
+  "/:id/activer",
+  requireAnyPerm("cartes_lieu.edit", "cartes_lieu.activer"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const id = z.coerce.number().int().parse(req.params.id);
+    await carteVisible(req, id);
+    const c = await prisma.carteLieu.findUnique({ where: { id }, select: { lieuId: true, desactiveLe: true, activationRequise: true, activeeLe: true } });
+    if (!c) throw new HttpError(404, "INTROUVABLE");
+    if (c.desactiveLe) throw new HttpError(409, "DESACTIVEE", "Cette carte est désactivée : elle ne peut pas être activée.");
+    if (c.lieuId == null) throw new HttpError(409, "EN_STOCK", "Cette carte n'est confiée à aucun lieu : elle ne peut pas être activée.");
+    if (!c.activationRequise) throw new HttpError(409, "SANS_ACTIVATION", "Cette carte n'a pas besoin d'être activée : elle marche déjà aux bornes du lieu.");
+    if (c.activeeLe) throw new HttpError(409, "DEJA_ACTIVEE", `Cette carte a déjà été activée le ${dateParis(c.activeeLe)}.`);
+    const [activee] = await prisma.$transaction((db) => activerCartes(db, [id], parDe(req)));
+    if (!activee) throw new HttpError(409, "DEJA_ACTIVEE", "Cette carte vient d'être activée.");
+    const apres = await prisma.carteLieu.findUniqueOrThrow({ where: { id }, select: { soldeCents: true } });
+    res.json({ ok: true, numero: formatNumero(activee.numero), effet: activee.effet, creditCents: activee.effet === "DEBITE" ? activee.valeurActivationCents : 0, soldeCents: apres.soldeCents });
+  })
+);
+
+// POST /api/cartes-lieu/activer { lieuId, lotId? | de?, a? } — activer d'un coup les cartes à activer d'un lot ou d'une
+// plage de numéros, déjà confiées à ce lieu (le commercial active 50 cartes pour une soirée, § 4)
+cartesLieuRouter.post(
+  "/activer",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const d = corpsAssocier.parse(req.body);
+    await lieuExiste(d.lieuId);
+    const w: Prisma.CarteLieuWhereInput = d.lotId ? { lotId: d.lotId } : { numero: { gte: d.plage!.de, lte: d.plage!.a } };
+    const r = await prisma.$transaction(
+      async (db) => {
+        const cartes = await db.carteLieu.findMany({ where: w, select: { id: true, lieuId: true, activationRequise: true, activeeLe: true, desactiveLe: true } });
+        const auLieu = cartes.filter((c) => c.lieuId === d.lieuId);
+        const activees = await activerCartes(db, auLieu.map((c) => c.id), parDe(req));
+        return {
+          trouvees: cartes.length,
+          activees: activees.length,
+          deja: auLieu.filter((c) => c.activationRequise && c.activeeLe).length,
+          sansActivation: auLieu.filter((c) => !c.activationRequise).length,
+          desactivees: auLieu.filter((c) => c.activationRequise && !c.activeeLe && c.desactiveLe).length,
+          horsLieu: cartes.length - auLieu.length,
+        };
+      },
+      { timeout: 60_000 }
+    );
+    res.json(r);
   })
 );
 
@@ -621,7 +767,12 @@ cartesLieuRouter.get(
     await carteVisible(req, id);
     const c = await prisma.carteLieu.findUnique({
       where: { id },
-      include: { lieu: { select: { id: true, enseigne: true } }, lot: { select: { id: true, nom: true } }, creePar: { select: { prenom: true, nom: true } } },
+      include: {
+        lieu: { select: { id: true, enseigne: true } },
+        lot: { select: { id: true, nom: true } },
+        creePar: { select: { prenom: true, nom: true } },
+        activeePar: { select: { prenom: true, nom: true } },
+      },
     });
     if (!c) throw new HttpError(404, "INTROUVABLE");
     const [utilisations, mouvements, jour, gestes] = await Promise.all([
@@ -655,8 +806,10 @@ cartesLieuRouter.get(
       : [];
     res.json({
       ...ligne(c),
+      ...(lieuxClient(req.utilisateur) ? { uid: null } : {}),
       jeton: c.jeton,
       creePar: c.creePar,
+      activeePar: c.activeePar,
       historique: gestes.map((g) => {
         const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number };
         return { id: String(g.id), le: g.createdAt, action: g.action, par: g.user, lieu: a.lieuId ? (nomsLieux.get(a.lieuId) ?? null) : null, soldeRetireCents: a.soldeRetireCents ?? null };
