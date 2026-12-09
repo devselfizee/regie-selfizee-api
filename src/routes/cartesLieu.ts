@@ -811,8 +811,16 @@ cartesLieuRouter.get(
       creePar: c.creePar,
       activeePar: c.activeePar,
       historique: gestes.map((g) => {
-        const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number };
-        return { id: String(g.id), le: g.createdAt, action: g.action, par: g.user, lieu: a.lieuId ? (nomsLieux.get(a.lieuId) ?? null) : null, soldeRetireCents: a.soldeRetireCents ?? null };
+        const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number; valeurCents?: number };
+        return {
+          id: String(g.id),
+          le: g.createdAt,
+          action: g.action,
+          par: g.user,
+          lieu: a.lieuId ? (nomsLieux.get(a.lieuId) ?? null) : null,
+          soldeRetireCents: a.soldeRetireCents ?? null,
+          valeurCents: a.valeurCents ?? null,
+        };
       }),
       aujourdhui: { cents: Number(jour[0]?.cents ?? 0), tirages: Number(jour[0]?.tirages ?? 0), utilisations: Number(jour[0]?.utilisations ?? 0) },
       utilisations: utilisations.map((u) => ({
