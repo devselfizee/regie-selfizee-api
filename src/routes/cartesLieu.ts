@@ -19,7 +19,7 @@ export const cartesLieuRouter = Router();
 export const lieuxClient = (u: UtilisateurRequest["utilisateur"]) => (u?.compte === "REGIE" ? u.lieuIds : null);
 
 export function routeClientPermise(methode: string, chemin: string) {
-  if (methode === "GET") return chemin === "/" || chemin === "/inconnues" || chemin === "/stats" || chemin === "/trouver" || /^\/\d+$/.test(chemin);
+  if (methode === "GET") return chemin === "/" || chemin === "/inconnues" || chemin === "/stats" || chemin === "/stats/semaines" || chemin === "/trouver" || /^\/\d+$/.test(chemin);
   // Désactiver (carte perdue) et activer (mode B, droit cartes_lieu.activer) une carte de ses lieux
   return methode === "POST" && /^\/\d+\/(desactiver|activer)$/.test(chemin);
 }
@@ -678,6 +678,65 @@ cartesLieuRouter.get(
       horsLieu: { ailleursCents: Number(croises.ailleurs_cents ?? 0), ailleurs: Number(croises.ailleurs), exterieuresCents: Number(croises.exterieures_cents ?? 0), exterieures: Number(croises.exterieures) },
       tirages: { payes: Number(conso.tirages_payes ?? 0), offerts: Number(conso.tirages_offerts ?? 0), utilisations: Number(conso.utilisations) },
     });
+  })
+);
+
+/** Les n derniers lundis (semaines de nuits d'exploitation), le plus ancien d'abord, jusqu'à celui de la nuit donnée */
+export function lundis(nuit: Date, n: number): string[] {
+  const lundi = new Date(nuit);
+  lundi.setUTCDate(lundi.getUTCDate() - ((lundi.getUTCDay() + 6) % 7));
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(lundi);
+    d.setUTCDate(d.getUTCDate() - 7 * (n - 1 - i));
+    return ymd(d);
+  });
+}
+
+/** Semaine d'un horodatage : lundi de sa nuit d'exploitation (heure de Paris, bascule à HEURE_BASCULE_NUIT) */
+const semaineDe = (col: Prisma.Sql) =>
+  Prisma.sql`date_trunc('week', (${col} AT TIME ZONE 'Europe/Paris') - make_interval(hours => ${HEURE_BASCULE_NUIT}::int))::date`;
+
+// GET /api/cartes-lieu/stats/semaines?lieuId=&semaines=12 — évolution par semaine (avenant « gestion des cartes », § 3) :
+// crédit vendu (cartes du lieu), crédit consommé et tirages aux bornes du lieu, cartes utilisées et activées. Semaine du
+// lundi au dimanche en nuits d'exploitation (la nuit du dimanche au lundi compte pour le dimanche).
+cartesLieuRouter.get(
+  "/stats/semaines",
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const { lieuId, semaines } = z
+      .object({ lieuId: z.coerce.number().int().positive(), semaines: z.coerce.number().int().min(4).max(52).default(12) })
+      .parse(req.query);
+    const lieux = lieuxClient(req.utilisateur);
+    if (lieux && !lieux.includes(lieuId)) throw new HttpError(404, "INTROUVABLE");
+    const liste = lundis(aujourdhui(), semaines);
+    const debut = liste[0];
+    const sm = semaineDe(Prisma.sql`m.created_at`);
+    const su = semaineDe(Prisma.sql`horodatage`);
+    const sa = semaineDe(Prisma.sql`activee_le`);
+    const [vendu, conso, activees] = await Promise.all([
+      prisma.$queryRaw<{ s: Date; cents: bigint }[]>`
+        SELECT ${sm} s, sum(m.montant_cents) cents FROM mouvements_carte_lieu m JOIN cartes_lieu c ON c.id = m.carte_id
+        WHERE c.lieu_id = ${lieuId} AND m.montant_cents > 0 AND m.origine = 'VENDU' AND ${sm} >= ${debut}::date GROUP BY 1`,
+      prisma.$queryRaw<{ s: Date; cents: bigint | null; tirages: bigint | null; cartes: bigint }[]>`
+        SELECT ${su} s, sum(montant_debite_cents) cents, sum(nb) FILTER (WHERE effet = 'DEBITE') tirages, count(DISTINCT carte_id) cartes
+        FROM utilisations_carte_lieu WHERE lieu_id = ${lieuId} AND carte_id IS NOT NULL AND accepte AND annulee_le IS NULL AND ${su} >= ${debut}::date
+        GROUP BY 1`,
+      prisma.$queryRaw<{ s: Date; n: bigint }[]>`
+        SELECT ${sa} s, count(*) n FROM cartes_lieu WHERE lieu_id = ${lieuId} AND activee_le IS NOT NULL AND ${sa} >= ${debut}::date GROUP BY 1`,
+    ]);
+    const de = <T extends { s: Date }>(l: T[], d: string) => l.find((x) => ymd(x.s) === d);
+    res.json(
+      liste.map((d) => {
+        const c = de(conso, d);
+        return {
+          semaine: d,
+          venduCents: Number(de(vendu, d)?.cents ?? 0),
+          consommeCents: Number(c?.cents ?? 0),
+          tiragesPayes: Number(c?.tirages ?? 0),
+          cartesUtilisees: Number(c?.cartes ?? 0),
+          cartesActivees: Number(de(activees, d)?.n ?? 0),
+        };
+      })
+    );
   })
 );
 

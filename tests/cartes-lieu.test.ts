@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { annulationHorsDelai, dansLaZone, deciderCarte, partOffert, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, lireReferenceCarte, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
-import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, zoneCarte, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
+import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, lundis, zoneCarte, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
@@ -331,4 +331,15 @@ describe("zone de validité et crédit offert (§ 4 bis)", () => {
     expect(corpsLot.parse({ nom: "Réseau", effet: "DEBITE", zone: "RESEAU" }).zone).toBe("RESEAU");
     expect(() => zoneCarte.parse("MONDE")).toThrow();
   });
+});
+
+describe("évolution par semaine", () => {
+  it("rend les n derniers lundis, le plus ancien d'abord", () => {
+    // Mercredi 09/12/2026
+    expect(lundis(new Date("2026-12-09T00:00:00Z"), 4)).toEqual(["2026-11-16", "2026-11-23", "2026-11-30", "2026-12-07"]);
+    // Un dimanche reste dans la semaine commencée le lundi d'avant ; un lundi commence la sienne
+    expect(lundis(new Date("2026-12-13T00:00:00Z"), 1)).toEqual(["2026-12-07"]);
+    expect(lundis(new Date("2026-12-14T00:00:00Z"), 1)).toEqual(["2026-12-14"]);
+  });
+  it("un compte client peut lire l'évolution de ses lieux", () => expect(routeClientPermise("GET", "/stats/semaines")).toBe(true));
 });
