@@ -5,7 +5,7 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requireAnyPerm, requirePerm } from "../middleware/permissions.js";
-import { finValidite, finValiditeRelative, formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireReferenceCarte, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
+import { finValidite, finValiditeRelative, estOffert, groupeDuLieu, partOffert, formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireReferenceCarte, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare, avenant du 23/11/2026, docs/avenant-cartes-lieu.md) : enregistrement des cartes,
 // solde, plafonds, désactivation, historique des utilisations et des mouvements. Monté sous /api/cartes-lieu.
@@ -142,6 +142,9 @@ const ligne = (c: Prisma.CarteLieuGetPayload<{ include: { lieu: { select: { id: 
   libelle: c.libelle,
   effet: c.effet,
   soldeCents: c.soldeCents,
+  // Part du solde venue d'un crédit offert ou de test (sans commission, § 4 bis)
+  soldeOffertCents: c.soldeOffertCents,
+  zone: c.zone,
   plafondJourCents: c.plafondJourCents,
   plafondJourTirages: c.plafondJourTirages,
   plafondJourUtilisations: c.plafondJourUtilisations,
@@ -202,6 +205,8 @@ export const validiteRelative = z
   .object({ duree: z.number().int().min(1).max(3650), unite: z.enum(["NUITS", "MOIS"]) })
   .refine((v) => v.unite === "NUITS" || v.duree <= 120, { message: "120 mois au plus", path: ["duree"] });
 
+export const zoneCarte = z.enum(["LIEU", "GROUPE", "RESEAU"]).default("LIEU");
+
 const corpsCarte = z.object({
   libelle: z.string().trim().max(120).nullable().optional(),
   lieuId: z.number().int().positive(),
@@ -211,6 +216,8 @@ const corpsCarte = z.object({
   plafondJourUtilisations: z.number().int().min(1).max(1000).nullable().optional(),
   expireLe: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   validite: validiteRelative.nullable().optional(),
+  // Zone de validité (§ 4 bis) : ce lieu, les lieux de son entreprise, ou tout le réseau
+  zone: zoneCarte,
   notes: z.string().trim().max(2000).nullable().optional(),
 });
 
@@ -225,6 +232,7 @@ const donnees = (d: Omit<z.infer<typeof corpsCarte>, "lieuId"> & { lieuId: numbe
   expireLe: d.expireLe ? new Date(`${d.expireLe}T00:00:00Z`) : null,
   validiteDuree: d.validite?.duree ?? null,
   validiteUnite: d.validite?.unite ?? null,
+  zone: d.zone,
   notes: d.notes || null,
 });
 
@@ -319,6 +327,7 @@ async function entrerCartes(
       lieuId: o.lieuId,
       lotId: o.lotId,
       soldeCents: solde,
+      soldeOffertCents: estOffert(o.origineSolde) ? solde : 0,
       ...(o.activation ? { activationRequise: true, valeurActivationCents: valeur, origineActivation: valeur ? o.origineSolde : null } : {}),
       creeParId: o.parId,
     })),
@@ -386,6 +395,7 @@ export const corpsLot = z
     expireLe: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     validite: validiteRelative.nullable().optional(),
     activationRequise: z.boolean().default(false),
+    zone: zoneCarte,
     notes: z.string().trim().max(2000).nullable().optional(),
   })
   .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
@@ -402,6 +412,7 @@ const donneesLot = (d: z.infer<typeof corpsLot>) => ({
   validiteDuree: d.validite?.duree ?? null,
   validiteUnite: d.validite?.unite ?? null,
   activationRequise: d.activationRequise,
+  zone: d.zone,
   notes: d.notes || null,
 });
 
@@ -415,6 +426,7 @@ const reglagesDuLot = (l: Lot): Reglages => ({
   expireLe: l.expireLe,
   validiteDuree: l.validiteDuree,
   validiteUnite: l.validiteUnite,
+  zone: l.zone,
   notes: null,
 });
 
@@ -430,6 +442,7 @@ const vueLot = (l: Lot, n?: { total: number; stock: number; auLieu: number; desa
   expireLe: l.expireLe ? ymd(l.expireLe) : null,
   validite: l.validiteDuree && l.validiteUnite ? { duree: l.validiteDuree, unite: l.validiteUnite } : null,
   activationRequise: l.activationRequise,
+  zone: l.zone,
   notes: l.notes,
   creeLe: l.createdAt,
   cartes: n ?? { total: 0, stock: 0, auLieu: 0, desactivees: 0 },
@@ -620,8 +633,8 @@ cartesLieuRouter.get(
     const lieux = lieuxClient(req.utilisateur);
     if (lieux && !lieux.includes(lieuId)) throw new HttpError(404, "INTROUVABLE");
     const jourJ = ymd(aujourdhui());
-    const [[cartes], credits, [conso]] = await Promise.all([
-      prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; a_activer: bigint; activees: bigint; utilisees: bigint; restant: bigint | null }[]>`
+    const [[cartes], credits, [conso], [croises]] = await Promise.all([
+      prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; a_activer: bigint; activees: bigint; utilisees: bigint; restant: bigint | null; restant_offert: bigint | null }[]>`
         SELECT count(*) total,
           count(*) FILTER (WHERE desactive_le IS NULL AND (NOT activation_requise OR activee_le IS NOT NULL)
             AND (expire_le IS NULL OR expire_le >= ${jourJ}::date)
@@ -630,15 +643,24 @@ cartesLieuRouter.get(
           count(*) FILTER (WHERE activation_requise AND activee_le IS NULL AND desactive_le IS NULL) a_activer,
           count(*) FILTER (WHERE activation_requise AND activee_le IS NOT NULL) activees,
           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM utilisations_carte_lieu u WHERE u.carte_id = c.id AND u.accepte AND u.annulee_le IS NULL)) utilisees,
-          sum(solde_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant
+          sum(solde_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant,
+          sum(solde_offert_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant_offert
         FROM cartes_lieu c WHERE lieu_id = ${lieuId}`,
       prisma.$queryRaw<{ origine: "VENDU" | "OFFERT" | "TEST" | null; cents: bigint }[]>`
         SELECT m.origine, sum(m.montant_cents) cents FROM mouvements_carte_lieu m JOIN cartes_lieu c ON c.id = m.carte_id
         WHERE c.lieu_id = ${lieuId} AND m.montant_cents > 0 GROUP BY m.origine`,
-      prisma.$queryRaw<{ consomme: bigint | null; tirages_payes: bigint | null; tirages_offerts: bigint | null; utilisations: bigint }[]>`
-        SELECT sum(montant_debite_cents) consomme, sum(nb) FILTER (WHERE effet = 'DEBITE') tirages_payes,
+      prisma.$queryRaw<{ consomme: bigint | null; consomme_offert: bigint | null; tirages_payes: bigint | null; tirages_offerts: bigint | null; utilisations: bigint }[]>`
+        SELECT sum(montant_debite_cents) consomme, sum(montant_offert_cents) consomme_offert, sum(nb) FILTER (WHERE effet = 'DEBITE') tirages_payes,
           sum(nb) FILTER (WHERE effet = 'OFFERT') tirages_offerts, count(*) utilisations
         FROM utilisations_carte_lieu WHERE lieu_id = ${lieuId} AND carte_id IS NOT NULL AND accepte AND annulee_le IS NULL`,
+      // Zone de validité (§ 4 bis) : cartes de ce lieu utilisées ailleurs (prime d'apport) et cartes d'ailleurs utilisées ici
+      prisma.$queryRaw<{ ailleurs_cents: bigint | null; ailleurs: bigint; exterieures_cents: bigint | null; exterieures: bigint }[]>`
+        SELECT sum(u.montant_debite_cents) FILTER (WHERE c.lieu_id = ${lieuId} AND u.lieu_id <> ${lieuId}) ailleurs_cents,
+          count(*) FILTER (WHERE c.lieu_id = ${lieuId} AND u.lieu_id <> ${lieuId}) ailleurs,
+          sum(u.montant_debite_cents) FILTER (WHERE u.lieu_id = ${lieuId} AND c.lieu_id <> ${lieuId}) exterieures_cents,
+          count(*) FILTER (WHERE u.lieu_id = ${lieuId} AND c.lieu_id <> ${lieuId}) exterieures
+        FROM utilisations_carte_lieu u JOIN cartes_lieu c ON c.id = u.carte_id
+        WHERE u.accepte AND u.annulee_le IS NULL AND (c.lieu_id = ${lieuId} OR u.lieu_id = ${lieuId})`,
     ]);
     const credit = (o: "VENDU" | "OFFERT" | "TEST" | null) => Number(credits.find((c) => c.origine === o)?.cents ?? 0);
     res.json({
@@ -651,7 +673,9 @@ cartesLieuRouter.get(
         activees: Number(cartes.activees),
       },
       // Crédits saisis avant le 08/12/2026 : sans origine
-      credit: { vendu: credit("VENDU"), offert: credit("OFFERT"), test: credit("TEST"), sansOrigine: credit(null), consomme: Number(conso.consomme ?? 0), restant: Number(cartes.restant ?? 0) },
+      credit: { vendu: credit("VENDU"), offert: credit("OFFERT"), test: credit("TEST"), sansOrigine: credit(null), consomme: Number(conso.consomme ?? 0), consommeOffert: Number(conso.consomme_offert ?? 0), restant: Number(cartes.restant ?? 0), restantOffert: Number(cartes.restant_offert ?? 0) },
+      // Utilisations hors du lieu d'origine (zone groupe ou réseau)
+      horsLieu: { ailleursCents: Number(croises.ailleurs_cents ?? 0), ailleurs: Number(croises.ailleurs), exterieuresCents: Number(croises.exterieures_cents ?? 0), exterieures: Number(croises.exterieures) },
       tirages: { payes: Number(conso.tirages_payes ?? 0), offerts: Number(conso.tirages_offerts ?? 0), utilisations: Number(conso.utilisations) },
     });
   })
@@ -674,6 +698,8 @@ async function activerCartes(db: Db, ids: number[], parId: number | null, mainte
   const creditees = cartes.filter((c) => c.effet === "DEBITE" && c.valeurActivationCents > 0);
   for (const valeur of new Set(creditees.map((c) => c.valeurActivationCents)))
     await db.carteLieu.updateMany({ where: { id: { in: creditees.filter((c) => c.valeurActivationCents === valeur).map((c) => c.id) } }, data: { soldeCents: { increment: valeur } } });
+  for (const valeur of new Set(creditees.filter((c) => estOffert(c.origineActivation)).map((c) => c.valeurActivationCents)))
+    await db.carteLieu.updateMany({ where: { id: { in: creditees.filter((c) => estOffert(c.origineActivation) && c.valeurActivationCents === valeur).map((c) => c.id) } }, data: { soldeOffertCents: { increment: valeur } } });
   if (creditees.length)
     await db.mouvementCarteLieu.createMany({
       data: creditees.map((c) => ({
@@ -843,6 +869,8 @@ cartesLieuRouter.get(
       jeton: c.jeton,
       creePar: c.creePar,
       activeePar: c.activeePar,
+      // Zone GROUPE : l'entreprise du lieu d'origine et ses lieux (vide : la carte ne marche que dans son lieu)
+      groupe: c.zone === "GROUPE" && c.lieuId ? await groupeDuLieu(c.lieuId) : null,
       messages,
       historique: gestes.map((g) => {
         const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number; valeurCents?: number };
@@ -870,6 +898,7 @@ cartesLieuRouter.get(
         accepte: u.accepte,
         effet: u.effet,
         montantDebiteCents: u.montantDebiteCents,
+        montantOffertCents: u.montantOffertCents,
         soldeApresCents: u.soldeApresCents,
         raison: u.raison,
         annuleeLe: u.annuleeLe,
@@ -927,11 +956,15 @@ cartesLieuRouter.post(
     const solde = await prisma.$transaction(async (db) => {
       const [verrou] = await db.$queryRaw<{ id: number }[]>`SELECT id FROM cartes_lieu WHERE id = ${id} FOR UPDATE`;
       if (!verrou) throw new HttpError(404, "INTROUVABLE");
-      const c = await db.carteLieu.findUniqueOrThrow({ where: { id }, select: { effet: true, soldeCents: true } });
+      const c = await db.carteLieu.findUniqueOrThrow({ where: { id }, select: { effet: true, soldeCents: true, soldeOffertCents: true } });
       if (c.effet !== "DEBITE") throw new HttpError(400, "CARTE_OFFERT", "Une carte de tirages offerts n'a pas de solde.");
       const apres = c.soldeCents + d.montantCents;
       if (apres < 0) throw new HttpError(400, "SOLDE_NEGATIF", "Le retrait dépasse le solde de la carte.");
-      await db.carteLieu.update({ where: { id }, data: { soldeCents: apres } });
+      // Part offerte : un crédit offert ou de test l'augmente ; un retrait la réduit dans le même ordre qu'un débit
+      const offert = d.montantCents > 0
+        ? c.soldeOffertCents + (estOffert(d.origine) ? d.montantCents : 0)
+        : c.soldeOffertCents - partOffert(c.soldeCents, c.soldeOffertCents, -d.montantCents);
+      await db.carteLieu.update({ where: { id }, data: { soldeCents: apres, soldeOffertCents: Math.max(0, Math.min(offert, apres)) } });
       await db.mouvementCarteLieu.create({ data: { carteId: id, montantCents: d.montantCents, soldeApresCents: apres, origine: d.montantCents > 0 ? d.origine! : null, note: d.note || null, parId: req.utilisateur?.id ?? null } });
       if (d.montantCents > 0) await demarrerValidite(db, [id]);
       return apres;
@@ -971,7 +1004,7 @@ cartesLieuRouter.post(
       const c = await db.carteLieu.findUniqueOrThrow({ where: { id }, select: { lieuId: true, soldeCents: true } });
       if (c.lieuId == null) throw new HttpError(409, "DEJA_EN_STOCK", "Cette carte est déjà en stock.");
       const retire = remettreAZero ? c.soldeCents : 0;
-      await db.carteLieu.update({ where: { id }, data: { lieuId: null, ...(retire ? { soldeCents: 0 } : {}) } });
+      await db.carteLieu.update({ where: { id }, data: { lieuId: null, ...(retire ? { soldeCents: 0, soldeOffertCents: 0 } : {}) } });
       if (retire > 0)
         await db.mouvementCarteLieu.create({ data: { carteId: id, montantCents: -retire, soldeApresCents: 0, note: "Retour au stock", parId: parDe(req) } });
       await tracer(db, [id], "STOCK", parDe(req), { lieuId: c.lieuId, soldeRetireCents: retire });

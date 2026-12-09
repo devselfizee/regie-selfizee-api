@@ -1,13 +1,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { annulationHorsDelai, deciderCarte, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, lireReferenceCarte, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
+import { annulationHorsDelai, dansLaZone, deciderCarte, partOffert, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, lireReferenceCarte, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
-import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
+import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, zoneCarte, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
 const carte = {
   lieuId: 7,
+  zone: "LIEU" as "LIEU" | "GROUPE" | "RESEAU",
+  soldeOffertCents: 0,
+  entrepriseLieu: null as number | null,
   effet: "DEBITE" as const,
   soldeCents: 2000,
   plafondJourCents: null as number | null,
@@ -37,10 +40,10 @@ describe("UID des cartes", () => {
 
 describe("décision pour une carte présentée", () => {
   it("débite le montant de la commande", () => {
-    expect(deciderCarte(carte, demande)).toEqual({ ok: true, effet: "DEBITE", debitCents: 650 });
+    expect(deciderCarte(carte, demande)).toEqual({ ok: true, effet: "DEBITE", debitCents: 650, offertCents: 0 });
   });
   it("offre les tirages sans débit", () => {
-    expect(deciderCarte({ ...carte, effet: "OFFERT", soldeCents: 0 }, demande)).toEqual({ ok: true, effet: "OFFERT", debitCents: 0 });
+    expect(deciderCarte({ ...carte, effet: "OFFERT", soldeCents: 0 }, demande)).toEqual({ ok: true, effet: "OFFERT", debitCents: 0, offertCents: 0 });
   });
   it("refuse sans débit partiel quand le solde ne couvre pas la commande", () => {
     expect(deciderCarte({ ...carte, soldeCents: 649 }, demande)).toEqual({ ok: false, raison: "SOLDE_INSUFFISANT" });
@@ -288,5 +291,44 @@ describe("cartes à activer (mode B)", () => {
   it("lot : pas d'activation par défaut", () => {
     expect(corpsLot.parse({ nom: "Comptoir", effet: "DEBITE" }).activationRequise).toBe(false);
     expect(corpsLot.parse({ nom: "Comptoir", effet: "DEBITE", soldeInitialCents: 1000, origineSolde: "VENDU", activationRequise: true }).activationRequise).toBe(true);
+  });
+});
+
+describe("zone de validité et crédit offert (§ 4 bis)", () => {
+  it("zone LIEU : seulement les bornes du lieu d'origine", () => {
+    expect(dansLaZone({ lieuId: 7, zone: "LIEU", entrepriseLieu: 3 }, 7, 3)).toBe(true);
+    expect(dansLaZone({ lieuId: 7, zone: "LIEU", entrepriseLieu: 3 }, 8, 3)).toBe(false);
+  });
+  it("zone GROUPE : les lieux de la même entreprise ; sans entreprise, comme LIEU", () => {
+    expect(dansLaZone({ lieuId: 7, zone: "GROUPE", entrepriseLieu: 3 }, 8, 3)).toBe(true);
+    expect(dansLaZone({ lieuId: 7, zone: "GROUPE", entrepriseLieu: 3 }, 8, 4)).toBe(false);
+    expect(dansLaZone({ lieuId: 7, zone: "GROUPE", entrepriseLieu: null }, 8, null)).toBe(false);
+    expect(dansLaZone({ lieuId: 7, zone: "GROUPE", entrepriseLieu: null }, 7, null)).toBe(true);
+  });
+  it("zone RESEAU : toute borne installée dans un lieu, jamais une borne en stock", () => {
+    expect(dansLaZone({ lieuId: 7, zone: "RESEAU" }, 42)).toBe(true);
+    expect(dansLaZone({ lieuId: 7, zone: "RESEAU" }, null)).toBe(false);
+    expect(dansLaZone({ lieuId: null, zone: "RESEAU" }, 42)).toBe(false);
+  });
+  it("la borne refuse hors zone avec la raison LIEU", () => {
+    expect(deciderCarte({ ...carte, zone: "GROUPE", entrepriseLieu: 3 }, { ...demande, lieuBorne: 8, entrepriseBorne: 3 }).ok).toBe(true);
+    expect(deciderCarte({ ...carte, zone: "GROUPE", entrepriseLieu: 3 }, { ...demande, lieuBorne: 8, entrepriseBorne: 5 })).toEqual({ ok: false, raison: "LIEU" });
+    expect(deciderCarte({ ...carte, zone: "RESEAU" }, { ...demande, lieuBorne: 99 }).ok).toBe(true);
+  });
+  it("le crédit payé est consommé d'abord", () => {
+    expect(partOffert(2000, 500, 650)).toBe(0);
+    expect(partOffert(2000, 500, 1600)).toBe(100);
+    expect(partOffert(500, 500, 350)).toBe(350);
+    expect(partOffert(2000, 0, 2000)).toBe(0);
+    // Part offerte incohérente (plus grande que le solde) : ramenée au solde
+    expect(partOffert(300, 900, 300)).toBe(300);
+  });
+  it("la décision dit la part offerte du débit", () => {
+    expect(deciderCarte({ ...carte, soldeCents: 1000, soldeOffertCents: 600 }, demande)).toEqual({ ok: true, effet: "DEBITE", debitCents: 650, offertCents: 250 });
+  });
+  it("la zone vaut LIEU par défaut", () => {
+    expect(zoneCarte.parse(undefined)).toBe("LIEU");
+    expect(corpsLot.parse({ nom: "Réseau", effet: "DEBITE", zone: "RESEAU" }).zone).toBe("RESEAU");
+    expect(() => zoneCarte.parse("MONDE")).toThrow();
   });
 });

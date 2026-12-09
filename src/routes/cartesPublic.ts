@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import { Limiteur } from "../lib/limiteur.js";
-import { finValidite, formatNumero, HEURE_BASCULE_NUIT, jetonValide, nuitExploitation, type UniteValidite } from "../cartes/cartesLieu.js";
+import { finValidite, formatNumero, groupeDuLieu, HEURE_BASCULE_NUIT, jetonValide, nuitExploitation, type UniteValidite } from "../cartes/cartesLieu.js";
 
 // Page de l'invité (avenant « gestion des cartes » du 07/12/2026, § 5) : ouverte en scannant le QR code imprimé au dos
 // de la carte, sans compte. Montée sous /public/v1/cartes. Ne montre jamais l'UID ; une carte en stock est inconnue ;
@@ -86,12 +86,17 @@ cartesPublicRouter.get(
       .sort((a, b) => b.le.getTime() - a.le.getTime())
       .slice(0, 50);
     const fin = finValidite(c);
+    const groupe = c.zone === "GROUPE" ? await groupeDuLieu(c.lieuId!) : null;
     res.json({
       ...base,
       effet: c.effet,
       soldeCents: c.effet === "DEBITE" ? c.soldeCents : null,
       valableJusquau: fin ? ymd(fin) : null,
       validite: texteValiditeInvite(c),
+      // Où la carte marche (§ 4 bis) : son lieu, les lieux de son groupe (enseignes, sans le nom de l'entreprise), ou partout
+      // Lieu d'origine sans entreprise : GROUPE revient à LIEU
+      zone: c.zone === "GROUPE" && !groupe ? "LIEU" : c.zone,
+      lieuxGroupe: groupe ? groupe.lieux.slice(0, 20) : null,
       // Carte de tirages offerts : ce qu'il reste ce soir quand la carte a un plafond par nuit
       offert: c.effet === "OFFERT" ? { plafondNuit: c.plafondJourTirages, resteCeSoir: nuit ? Math.max(0, c.plafondJourTirages! - Number(nuit[0]?.tirages ?? 0)) : null } : null,
       passages,

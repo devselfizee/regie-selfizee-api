@@ -158,9 +158,46 @@ export const montantMaxCommande = (grilles: Pick<Grille, "paliers" | "plusUnCent
 /** Les 4 derniers caractères d'un UID (journal, écrans où l'UID complet n'est pas utile) */
 export const finUid = (uid: string) => `…${uid.slice(-4)}`;
 
-type CarteDecision = Pick<CarteLieu, "lieuId" | "effet" | "soldeCents" | "plafondJourCents" | "plafondJourTirages" | "plafondJourUtilisations" | "expireLe" | "validiteFinLe" | "activationRequise" | "activeeLe" | "desactiveLe">;
+type CarteDecision = Pick<CarteLieu, "lieuId" | "zone" | "effet" | "soldeCents" | "soldeOffertCents" | "plafondJourCents" | "plafondJourTirages" | "plafondJourUtilisations" | "expireLe" | "validiteFinLe" | "activationRequise" | "activeeLe" | "desactiveLe"> & {
+  // Entreprise du lieu d'origine de la carte (zone GROUPE)
+  entrepriseLieu?: number | null;
+};
 
-export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number } | { ok: false; raison: RaisonRefusCarte };
+export type ZoneCarte = "LIEU" | "GROUPE" | "RESEAU";
+
+/**
+ * Zone de validité (avenant « gestion des cartes », § 4 bis) : la carte marche aux bornes de son lieu d'origine (LIEU),
+ * des lieux de la même entreprise (GROUPE : chaîne, franchise) ou de tout le réseau (RESEAU). Une borne en stock (sans
+ * lieu) refuse toujours. Un lieu d'origine sans entreprise : GROUPE revient à LIEU.
+ */
+export function dansLaZone(carte: { lieuId: number | null; zone: ZoneCarte; entrepriseLieu?: number | null }, lieuBorne: number | null, entrepriseBorne?: number | null): boolean {
+  if (lieuBorne == null || carte.lieuId == null) return false;
+  if (carte.lieuId === lieuBorne || carte.zone === "RESEAU") return true;
+  return carte.zone === "GROUPE" && carte.entrepriseLieu != null && carte.entrepriseLieu === entrepriseBorne;
+}
+
+/**
+ * Crédit payé et crédit offert tenus à part (§ 4 bis : pas de commission sur le crédit offert). soldeOffertCents est la
+ * part offerte du solde. Ordre de consommation (à confirmer par l'exploitant) : le crédit payé d'abord. Rend la part
+ * offerte d'un débit ou d'un retrait de montantCents.
+ */
+export const PAYE_D_ABORD = true;
+export function partOffert(soldeCents: number, soldeOffertCents: number, montantCents: number): number {
+  const offert = Math.min(Math.max(soldeOffertCents, 0), soldeCents);
+  if (PAYE_D_ABORD) return Math.min(offert, Math.max(0, montantCents - (soldeCents - offert)));
+  return soldeCents > 0 ? Math.round((montantCents * offert) / soldeCents) : 0;
+}
+
+/** Lieux où marche une carte de zone GROUPE : ceux de l'entreprise de son lieu d'origine (vide sans entreprise) */
+export async function groupeDuLieu(lieuId: number): Promise<{ entreprise: string; lieux: string[] } | null> {
+  const l = await prisma.lieu.findUnique({ where: { id: lieuId }, select: { entreprise: { select: { nom: true, lieux: { where: { supprimeLe: null }, select: { enseigne: true }, orderBy: { enseigne: "asc" } } } } } });
+  return l?.entreprise ? { entreprise: l.entreprise.nom, lieux: l.entreprise.lieux.map((x) => x.enseigne) } : null;
+}
+
+/** Un crédit offert ou de test entre dans la part offerte ; un crédit vendu, dans la part payée */
+export const estOffert = (origine: "VENDU" | "OFFERT" | "TEST" | null | undefined) => origine === "OFFERT" || origine === "TEST";
+
+export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number; offertCents: number } | { ok: false; raison: RaisonRefusCarte };
 
 /**
  * Décision pour une présentation de carte. `dejaJour` : ce que la carte a déjà servi pendant la nuit d'exploitation
@@ -169,7 +206,7 @@ export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number } |
  */
 export function deciderCarte(
   carte: CarteDecision | null,
-  c: { lieuBorne: number | null; montantCents: number; nb: number; dejaJour: { cents: number; tirages: number; utilisations: number }; montantMax?: number | null; maintenant?: Date }
+  c: { lieuBorne: number | null; entrepriseBorne?: number | null; montantCents: number; nb: number; dejaJour: { cents: number; tirages: number; utilisations: number }; montantMax?: number | null; maintenant?: Date }
 ): Decision {
   // Carte en stock (chez nous, à aucun lieu) : refusée comme une carte inconnue (avenant « gestion des cartes », § 2 ;
   // la raison STOCK attend l'accord de l'équipe borne)
@@ -179,17 +216,17 @@ export function deciderCarte(
   if (carte.desactiveLe) return { ok: false, raison: "DESACTIVEE" };
   const fin = finValidite(carte);
   if (fin && nuitExploitation(c.maintenant ?? new Date()).getTime() > fin.getTime()) return { ok: false, raison: "EXPIREE" };
-  // Borne en stock (aucun lieu) ou installée ailleurs
-  if (carte.lieuId !== c.lieuBorne) return { ok: false, raison: "LIEU" };
+  // Borne en stock (aucun lieu) ou installée hors de la zone de validité de la carte
+  if (!dansLaZone(carte, c.lieuBorne, c.entrepriseBorne)) return { ok: false, raison: "LIEU" };
   if (c.montantMax != null && c.montantCents > c.montantMax) return { ok: false, raison: "MONTANT" };
   if (carte.plafondJourUtilisations != null && c.dejaJour.utilisations + 1 > carte.plafondJourUtilisations) return { ok: false, raison: "PLAFOND" };
   if (carte.effet === "OFFERT") {
     if (carte.plafondJourTirages != null && c.dejaJour.tirages + c.nb > carte.plafondJourTirages) return { ok: false, raison: "PLAFOND" };
-    return { ok: true, effet: "OFFERT", debitCents: 0 };
+    return { ok: true, effet: "OFFERT", debitCents: 0, offertCents: 0 };
   }
   if (carte.plafondJourCents != null && c.dejaJour.cents + c.montantCents > carte.plafondJourCents) return { ok: false, raison: "PLAFOND" };
   if (carte.soldeCents < c.montantCents) return { ok: false, raison: "SOLDE_INSUFFISANT" };
-  return { ok: true, effet: "DEBITE", debitCents: c.montantCents };
+  return { ok: true, effet: "DEBITE", debitCents: c.montantCents, offertCents: partOffert(carte.soldeCents, carte.soldeOffertCents, c.montantCents) };
 }
 
 type UtilisationReponse = Pick<UtilisationCarteLieu, "accepte" | "effet" | "montantDebiteCents" | "raison" | "annuleeLe">;
@@ -285,10 +322,13 @@ export async function utiliserCarte(borneId: number, d: DemandeUtilisation, main
   if (premiere) return premiere;
   const lieuBorne = await lieuActuel(borneId, maintenant);
   const max = lieuBorne != null ? await montantMax(lieuBorne, d.evenementCode, d.nb) : null;
+  // Entreprise du lieu de la borne : une carte de zone GROUPE marche dans tous les lieux de son entreprise
+  const entrepriseBorne = lieuBorne != null ? ((await prisma.lieu.findUnique({ where: { id: lieuBorne }, select: { entrepriseId: true } }))?.entrepriseId ?? null) : null;
   try {
     return await prisma.$transaction(async (db) => {
       const [verrou] = await db.$queryRaw<{ id: number }[]>`SELECT id FROM cartes_lieu WHERE uid = ${d.uid} FOR UPDATE`;
-      const carte = verrou ? await db.carteLieu.findUnique({ where: { id: verrou.id } }) : null;
+      const trouvee = verrou ? await db.carteLieu.findUnique({ where: { id: verrou.id }, include: { lieu: { select: { entrepriseId: true } } } }) : null;
+      const carte = trouvee ? { ...trouvee, entrepriseLieu: trouvee.lieu?.entrepriseId ?? null } : null;
       // Même utilisation arrivée pendant l'attente du verrou (renvoi de la borne) : la première réponse
       const deja = await db.utilisationCarteLieu.findUnique({ where: { borneId_utilisationId: { borneId, utilisationId: d.utilisationId } } });
       if (deja) {
@@ -307,10 +347,10 @@ export async function utiliserCarte(borneId: number, d: DemandeUtilisation, main
         dejaJour = { cents: Number(s?.cents ?? 0), tirages: Number(s?.tirages ?? 0), utilisations: Number(s?.utilisations ?? 0) };
       }
 
-      const decision = deciderCarte(carte, { lieuBorne, montantCents: d.montantCents, nb: d.nb, dejaJour, montantMax: max, maintenant });
+      const decision = deciderCarte(carte, { lieuBorne, entrepriseBorne, montantCents: d.montantCents, nb: d.nb, dejaJour, montantMax: max, maintenant });
       let soldeApres: number | null = carte?.effet === "DEBITE" ? carte.soldeCents : null;
       if (decision.ok && decision.debitCents > 0) {
-        const maj = await db.carteLieu.update({ where: { id: carte!.id }, data: { soldeCents: { decrement: decision.debitCents } }, select: { soldeCents: true } });
+        const maj = await db.carteLieu.update({ where: { id: carte!.id }, data: { soldeCents: { decrement: decision.debitCents }, soldeOffertCents: { decrement: decision.offertCents } }, select: { soldeCents: true } });
         soldeApres = maj.soldeCents;
       }
       const u = await db.utilisationCarteLieu.create({
@@ -328,6 +368,7 @@ export async function utiliserCarte(borneId: number, d: DemandeUtilisation, main
           accepte: decision.ok,
           effet: decision.ok ? decision.effet : null,
           montantDebiteCents: decision.ok ? decision.debitCents : 0,
+          montantOffertCents: decision.ok ? decision.offertCents : 0,
           soldeApresCents: soldeApres,
           raison: decision.ok ? null : decision.raison,
           horodatage: maintenant,
@@ -376,7 +417,7 @@ export async function annulerUtilisation(borneId: number, utilisationId: string,
         }
         if (u.carteId && u.montantDebiteCents > 0) {
           await db.$queryRaw`SELECT id FROM cartes_lieu WHERE id = ${u.carteId} FOR UPDATE`;
-          await db.carteLieu.update({ where: { id: u.carteId }, data: { soldeCents: { increment: u.montantDebiteCents } } });
+          await db.carteLieu.update({ where: { id: u.carteId }, data: { soldeCents: { increment: u.montantDebiteCents }, soldeOffertCents: { increment: u.montantOffertCents } } });
         }
         await db.utilisationCarteLieu.update({ where: { id: u.id }, data: { annuleeLe: maintenant, annulationRaison: raison } });
         return { ok: true as const, annulee: true };

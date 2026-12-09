@@ -2003,6 +2003,13 @@ enum EffetCarteLieu {
 // Origine d'un crédit de carte (avenant « gestion des cartes » du 07/12/2026, § 0 points 4 et 5) : VENDU entre dans le
 // CA (facturé au lieu), OFFERT et TEST n'y entrent pas. Obligatoire pour tout crédit (solde de départ, recharge) ; vide
 // pour un retrait et pour les crédits saisis avant le 08/12/2026.
+// Zone de validité d'une carte du lieu (avenant « gestion des cartes », § 4 bis)
+enum ZoneCarte {
+  LIEU
+  GROUPE
+  RESEAU
+}
+
 enum OrigineCreditCarte {
   VENDU
   OFFERT
@@ -2026,6 +2033,11 @@ model CarteLieu {
   effet                   EffetCarteLieu
   // Carte DEBITE : crédit restant ; modifié par les débits, les annulations et les mouvements saisis dans la Régie
   soldeCents              Int                 @default(0) @map("solde_cents")
+  // Part du solde venue d'un crédit offert ou de test (avenant « gestion des cartes », § 4 bis : pas de commission sur
+  // le crédit offert). Toujours entre 0 et soldeCents ; consommée après le crédit payé (partOffert).
+  soldeOffertCents        Int                 @default(0) @map("solde_offert_cents")
+  // Zone de validité (§ 4 bis) : bornes du lieu d'origine (lieuId), des lieux de la même entreprise, ou de tout le réseau
+  zone                    ZoneCarte           @default(LIEU)
   // Plafonds par nuit d'exploitation (12 h à 12 h, heure de Paris), facultatifs : en euros pour DEBITE, en tirages
   // pour OFFERT, et en nombre d'utilisations pour les deux
   plafondJourCents        Int?                @map("plafond_jour_cents")
@@ -2112,6 +2124,7 @@ model LotCartesLieu {
   validiteUnite           UniteValiditeCarte? @map("validite_unite")
   // Mode B : cartes à activer par le lieu, le solde de départ étant leur valeur prévue
   activationRequise       Boolean             @default(false) @map("activation_requise")
+  zone                    ZoneCarte           @default(LIEU)
   notes                   String?
   createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt               DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2139,6 +2152,8 @@ model UtilisationCarteLieu {
   accepte            Boolean
   effet              EffetCarteLieu?
   montantDebiteCents Int             @default(0) @map("montant_debite_cents")
+  // Part du débit prise sur le crédit offert de la carte (§ 4 bis)
+  montantOffertCents Int             @default(0) @map("montant_offert_cents")
   soldeApresCents    Int?            @map("solde_apres_cents")
   // Refus : INCONNUE, DESACTIVEE, EXPIREE, LIEU, PLAFOND, SOLDE_INSUFFISANT, ANNULEE
   raison             String?         @db.VarChar(32)
