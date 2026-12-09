@@ -53,24 +53,25 @@ model User {
   updatedAt           DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   // Client : les lieux auxquels il a accès (son périmètre sans lieux.view_any) ; ce qu'il y fait vient de son profil Konitys
-  accesLieux         AccesLieu[]
+  accesLieux           AccesLieu[]
   // Apporteur d'affaires : les lieux qu'il a apportés, avec sa commission
-  apports            ApporteurLieu[]         @relation("Apporteur")
-  apportsCrees       ApporteurLieu[]         @relation("ApportCreePar")
-  lieuxCommercial    Lieu[]                  @relation("LieuCommercial")
-  contratsCrees      ContratCommission[]
-  ajustements        ReversementAjustement[]
-  alertesAssignees   Alerte[]
-  interventions      Intervention[]
-  auditLogs          AuditLog[]
-  commentaires       CommentaireLieu[]
-  mentions           MentionCommentaire[]
-  grillesTarifs      GrilleTarifs[]
-  cartesTest         CarteTest[]
-  lotsCodesRemise    LotCodesRemise[]
-  cartesLieuCreees   CarteLieu[]             @relation("CarteLieuCreePar")
-  cartesLieuActivees CarteLieu[]             @relation("CarteLieuActiveePar")
-  mouvementsCartes   MouvementCarteLieu[]    @relation("MouvementCarteLieuPar")
+  apports              ApporteurLieu[]         @relation("Apporteur")
+  apportsCrees         ApporteurLieu[]         @relation("ApportCreePar")
+  lieuxCommercial      Lieu[]                  @relation("LieuCommercial")
+  contratsCrees        ContratCommission[]
+  ajustements          ReversementAjustement[]
+  alertesAssignees     Alerte[]
+  interventions        Intervention[]
+  auditLogs            AuditLog[]
+  commentaires         CommentaireLieu[]
+  mentions             MentionCommentaire[]
+  grillesTarifs        GrilleTarifs[]
+  cartesTest           CarteTest[]
+  lotsCodesRemise      LotCodesRemise[]
+  cartesLieuCreees     CarteLieu[]             @relation("CarteLieuCreePar")
+  cartesLieuActivees   CarteLieu[]             @relation("CarteLieuActiveePar")
+  messagesCarteTraites MessageCarteLieu[]      @relation("MessageCarteTraitePar")
+  mouvementsCartes     MouvementCarteLieu[]    @relation("MouvementCarteLieuPar")
 
   photosCles      LieuPhotoCles[]  @relation("PhotosClesAuteur")
   evenementsLieu  EvenementLieu[]  @relation("EvenementsLieuAuteur")
@@ -2059,6 +2060,7 @@ model CarteLieu {
   activeePar   User?                  @relation("CarteLieuActiveePar", fields: [activeeParId], references: [id], onDelete: SetNull)
   utilisations UtilisationCarteLieu[]
   mouvements   MouvementCarteLieu[]
+  messages     MessageCarteLieu[]
 
   @@index([lieuId])
   @@index([lotId])
@@ -2068,6 +2070,27 @@ model CarteLieu {
 // Lot de cartes (avenant « gestion des cartes » du 07/12/2026, § 2) : cartes commandées et imprimées ensemble (ex. 500
 // au logo du lieu). Les réglages du lot sont recopiés sur chaque carte à son entrée ; les modifier ne change pas les
 // cartes déjà entrées. Les cartes entrent en stock (à aucun lieu), ou directement au lieu choisi à l'entrée.
+// Message laissé par un invité depuis la page de sa carte (/c/<jeton>, avenant « gestion des cartes », § 5, page
+// « Assistance ») : rattaché à la carte, lu dans la Régie avec ses crédits et ses passages, marqué traité une fois réglé.
+model MessageCarteLieu {
+  id          Int       @id @default(autoincrement())
+  carteId     Int       @map("carte_id")
+  email       String    @db.VarChar(200)
+  // Souci choisi dans la page (ne_passe_pas, pas_chargee, photo, perdue, facture, autre)
+  sujet       String?   @db.VarChar(40)
+  message     String    @db.VarChar(2000)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  traiteLe    DateTime? @map("traite_le") @db.Timestamptz(3)
+  traiteParId Int?      @map("traite_par_id")
+
+  carte     CarteLieu @relation(fields: [carteId], references: [id], onDelete: Cascade)
+  traitePar User?     @relation("MessageCarteTraitePar", fields: [traiteParId], references: [id], onDelete: SetNull)
+
+  @@index([carteId])
+  @@index([traiteLe])
+  @@map("messages_carte_lieu")
+}
+
 // Unité de la validité relative d'une carte : nuits d'exploitation (1 = la soirée) ou mois
 enum UniteValiditeCarte {
   NUITS

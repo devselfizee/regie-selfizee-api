@@ -693,6 +693,35 @@ async function activerCartes(db: Db, ids: number[], parId: number | null, mainte
 
 const dateParis = (d: Date) => d.toLocaleDateString("fr-FR", { timeZone: "Europe/Paris" });
 
+// GET /api/cartes-lieu/messages?traites= — messages des invités (page Assistance de la carte), réservés à Selfizee :
+// les non traités d'abord, puis les 200 derniers traités si traites=1
+cartesLieuRouter.get(
+  "/messages",
+  asynchrone(async (req, res) => {
+    const { traites } = z.object({ traites: z.enum(["0", "1"]).default("0") }).parse(req.query);
+    const messages = await prisma.messageCarteLieu.findMany({
+      where: { traiteLe: traites === "1" ? { not: null } : null },
+      orderBy: { createdAt: traites === "1" ? "desc" : "asc" },
+      take: 200,
+      include: { carte: { select: { id: true, numero: true, lieu: { select: { id: true, enseigne: true } } } }, traitePar: { select: { prenom: true, nom: true } } },
+    });
+    res.json(messages.map(({ carte, ...m }) => ({ ...m, carte: { id: carte.id, numero: formatNumero(carte.numero), lieu: carte.lieu } })));
+  })
+);
+
+// POST /api/cartes-lieu/messages/:id/traiter { traite } — message réglé (ou rouvert)
+cartesLieuRouter.post(
+  "/messages/:id/traiter",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const id = z.coerce.number().int().parse(req.params.id);
+    const { traite } = z.object({ traite: z.boolean().default(true) }).parse(req.body ?? {});
+    const r = await prisma.messageCarteLieu.updateMany({ where: { id }, data: traite ? { traiteLe: new Date(), traiteParId: parDe(req) } : { traiteLe: null, traiteParId: null } });
+    if (!r.count) throw new HttpError(404, "INTROUVABLE");
+    res.json({ ok: true });
+  })
+);
+
 // GET /api/cartes-lieu/trouver?q= — retrouver une carte par le lien de son QR code, son jeton ou son numéro (page
 // « Activer une carte » du personnel du lieu). Un compte client ne trouve que les cartes de ses lieux.
 cartesLieuRouter.get(
@@ -775,7 +804,7 @@ cartesLieuRouter.get(
       },
     });
     if (!c) throw new HttpError(404, "INTROUVABLE");
-    const [utilisations, mouvements, jour, gestes] = await Promise.all([
+    const [utilisations, mouvements, jour, gestes, messages] = await Promise.all([
       prisma.utilisationCarteLieu.findMany({
         where: { carteId: id },
         orderBy: { horodatage: "desc" },
@@ -793,6 +822,10 @@ cartesLieuRouter.get(
         take: 100,
         select: { id: true, action: true, apres: true, createdAt: true, user: { select: { prenom: true, nom: true } } },
       }),
+      // Messages des invités : assistance Selfizee, pas montrés aux comptes clients
+      lieuxClient(req.utilisateur)
+        ? Promise.resolve([])
+        : prisma.messageCarteLieu.findMany({ where: { carteId: id }, orderBy: { createdAt: "desc" }, take: 50, include: { traitePar: { select: { prenom: true, nom: true } } } }),
     ]);
     // Lieux cités par l'historique
     const lieuxCites = [...new Set(gestes.flatMap((g) => { const l = (g.apres as { lieuId?: number } | null)?.lieuId; return l ? [l] : []; }))];
@@ -810,6 +843,7 @@ cartesLieuRouter.get(
       jeton: c.jeton,
       creePar: c.creePar,
       activeePar: c.activeePar,
+      messages,
       historique: gestes.map((g) => {
         const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number; valeurCents?: number };
         return {

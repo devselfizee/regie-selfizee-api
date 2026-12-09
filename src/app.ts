@@ -36,6 +36,7 @@ import { coutsBornesRouter, coutsRouter, interventionsRouter, rentabiliteRouter 
 import { mesPhotosRouter } from "./routes/mesPhotos.js";
 import { synchroPikcloudRouter } from "./routes/synchroPikcloud.js";
 import { souvenirRouter } from "./routes/souvenir.js";
+import { cartesPublicRouter } from "./routes/cartesPublic.js";
 import { webhookMailjetRouter } from "./routes/webhookMailjet.js";
 import { rgpdRouter } from "./routes/rgpd.js";
 import { modelesMailRouter } from "./routes/modelesMail.js";
@@ -100,6 +101,14 @@ export function creerApp() {
     cors({ origin: process.env.CORS_ORIGIN?.split(",").map((s) => s.trim()) ?? "*" }),
     express.json({ limit: "2kb" }),
     mesPhotosRouter
+  );
+
+  // Page de l'invité d'une carte du lieu (/c/<jeton>, sans connexion) : crédit, passages, message à l'assistance
+  app.use(
+    "/public/v1/cartes",
+    cors({ origin: process.env.CORS_ORIGIN?.split(",").map((s) => s.trim()) ?? "*" }),
+    express.json({ limit: "8kb" }),
+    cartesPublicRouter
   );
 
   // Page souvenir (myevent.selfizee.fr) : séances et codes pour son serveur (secret partagé), visuels sur URL signée
