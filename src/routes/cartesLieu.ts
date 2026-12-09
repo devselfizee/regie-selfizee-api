@@ -5,7 +5,7 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
-import { formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
+import { finValidite, finValiditeRelative, formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare, avenant du 23/11/2026, docs/avenant-cartes-lieu.md) : enregistrement des cartes,
 // solde, plafonds, désactivation, historique des utilisations et des mouvements. Monté sous /api/cartes-lieu.
@@ -43,8 +43,10 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 // stock : carte chez nous, à aucun lieu (avenant « gestion des cartes » du 07/12/2026, § 2), refusée par toutes les bornes
 type Etat = "stock" | "active" | "expiree" | "desactivee";
-const etat = (c: { lieuId: number | null; desactiveLe: Date | null; expireLe: Date | null }): Etat =>
-  c.desactiveLe ? "desactivee" : c.lieuId == null ? "stock" : c.expireLe && c.expireLe < aujourdhui() ? "expiree" : "active";
+const etat = (c: { lieuId: number | null; desactiveLe: Date | null; expireLe: Date | null; validiteFinLe: Date | null }): Etat => {
+  const fin = finValidite(c);
+  return c.desactiveLe ? "desactivee" : c.lieuId == null ? "stock" : fin && fin < aujourdhui() ? "expiree" : "active";
+};
 
 const filtres = z.object({
   q: z.string().trim().optional(),
@@ -60,8 +62,12 @@ function where(f: z.infer<typeof filtres>): Prisma.CarteLieuWhereInput {
   const numero = f.q ? lireNumero(f.q) : null;
   const parEtat: Record<Etat, Prisma.CarteLieuWhereInput> = {
     stock: { desactiveLe: null, lieuId: null },
-    active: { desactiveLe: null, lieuId: { not: null }, OR: [{ expireLe: null }, { expireLe: { gte: aujourdhui() } }] },
-    expiree: { desactiveLe: null, lieuId: { not: null }, expireLe: { lt: aujourdhui() } },
+    active: {
+      desactiveLe: null,
+      lieuId: { not: null },
+      AND: [{ OR: [{ expireLe: null }, { expireLe: { gte: aujourdhui() } }] }, { OR: [{ validiteFinLe: null }, { validiteFinLe: { gte: aujourdhui() } }] }],
+    },
+    expiree: { desactiveLe: null, lieuId: { not: null }, OR: [{ expireLe: { lt: aujourdhui() } }, { validiteFinLe: { lt: aujourdhui() } }] },
     desactivee: { desactiveLe: { not: null } },
   };
   return {
@@ -122,6 +128,12 @@ const ligne = (c: Prisma.CarteLieuGetPayload<{ include: { lieu: { select: { id: 
   plafondJourTirages: c.plafondJourTirages,
   plafondJourUtilisations: c.plafondJourUtilisations,
   expireLe: c.expireLe ? ymd(c.expireLe) : null,
+  // Validité relative : durée réglée, départ (vide tant qu'elle n'a pas commencé) et dernière nuit
+  validite: c.validiteDuree && c.validiteUnite ? { duree: c.validiteDuree, unite: c.validiteUnite } : null,
+  validiteDebutLe: c.validiteDebutLe,
+  validiteFinLe: c.validiteFinLe ? ymd(c.validiteFinLe) : null,
+  // Fin effective, la plus proche des deux
+  finValidite: (() => { const f = finValidite(c); return f ? ymd(f) : null; })(),
   desactiveLe: c.desactiveLe,
   notes: c.notes,
   lieu: c.lieu,
@@ -159,6 +171,14 @@ cartesLieuRouter.get(
   })
 );
 
+/**
+ * Validité relative (avenant « gestion des cartes », point 9) : « 12 mois », « 1 nuit » (la soirée)… à partir du premier
+ * crédit. 120 mois ou 3 650 nuits au plus.
+ */
+export const validiteRelative = z
+  .object({ duree: z.number().int().min(1).max(3650), unite: z.enum(["NUITS", "MOIS"]) })
+  .refine((v) => v.unite === "NUITS" || v.duree <= 120, { message: "120 mois au plus", path: ["duree"] });
+
 const corpsCarte = z.object({
   libelle: z.string().trim().max(120).nullable().optional(),
   lieuId: z.number().int().positive(),
@@ -167,6 +187,7 @@ const corpsCarte = z.object({
   plafondJourTirages: z.number().int().min(1).max(1000).nullable().optional(),
   plafondJourUtilisations: z.number().int().min(1).max(1000).nullable().optional(),
   expireLe: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  validite: validiteRelative.nullable().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
 });
 
@@ -179,6 +200,8 @@ const donnees = (d: Omit<z.infer<typeof corpsCarte>, "lieuId"> & { lieuId: numbe
   plafondJourTirages: d.effet === "OFFERT" ? (d.plafondJourTirages ?? null) : null,
   plafondJourUtilisations: d.plafondJourUtilisations ?? null,
   expireLe: d.expireLe ? new Date(`${d.expireLe}T00:00:00Z`) : null,
+  validiteDuree: d.validite?.duree ?? null,
+  validiteUnite: d.validite?.unite ?? null,
   notes: d.notes || null,
 });
 
@@ -214,6 +237,39 @@ const tracer = (db: Db, carteIds: number[], action: string, parId: number | null
   db.auditLog.createMany({ data: carteIds.map((id) => ({ userId: parId, entite: "carte_lieu", entiteId: String(id), action, apres })) });
 
 /**
+ * Départ de la validité relative (point 9) pour les cartes qui en remplissent maintenant les conditions : durée réglée,
+ * pas encore commencée, au lieu, et un premier crédit reçu (ou carte de tirages offerts, qui n'en a pas). Une carte
+ * créditée en stock commence donc à son arrivée au lieu. Appelé après un crédit, une entrée et une arrivée au lieu.
+ */
+async function demarrerValidite(db: Db, ids: number[], maintenant = new Date()) {
+  if (!ids.length) return;
+  const cartes = await db.carteLieu.findMany({
+    where: {
+      id: { in: ids },
+      validiteDebutLe: null,
+      validiteDuree: { not: null },
+      validiteUnite: { not: null },
+      lieuId: { not: null },
+      OR: [{ effet: "OFFERT" }, { mouvements: { some: { montantCents: { gt: 0 } } } }],
+    },
+    select: { id: true, validiteDuree: true, validiteUnite: true },
+  });
+  // Une mise à jour par durée (un lot entier a la même)
+  const parDuree = new Map<string, number[]>();
+  for (const c of cartes) {
+    const cle = `${c.validiteDuree}|${c.validiteUnite}`;
+    parDuree.set(cle, [...(parDuree.get(cle) ?? []), c.id]);
+  }
+  for (const [cle, lot] of parDuree) {
+    const [duree, unite] = cle.split("|");
+    await db.carteLieu.updateMany({
+      where: { id: { in: lot } },
+      data: { validiteDebutLe: maintenant, validiteFinLe: finValiditeRelative(maintenant, Number(duree), unite as "NUITS" | "MOIS") },
+    });
+  }
+}
+
+/**
  * Entrée de cartes dans la Régie (saisie, scan au lecteur, import CSV) : numéro et jeton donnés par la Régie quand ils
  * ne sont pas fournis, réglages recopiés, solde de départ tracé avec son origine. lieuId vide : cartes en stock.
  */
@@ -245,6 +301,7 @@ async function entrerCartes(
       data: creees.map((c) => ({ carteId: c.id, montantCents: solde, soldeApresCents: solde, origine: o.origineSolde!, note: "Solde initial", parId: o.parId })),
     });
   await tracer(db, creees.map((c) => c.id), "ENTREE", o.parId, { lotId: o.lotId, lieuId: o.lieuId });
+  if (o.lieuId) await demarrerValidite(db, creees.map((c) => c.id));
   return creees;
 }
 
@@ -295,6 +352,7 @@ export const corpsLot = z
     plafondJourTirages: z.number().int().min(1).max(1000).nullable().optional(),
     plafondJourUtilisations: z.number().int().min(1).max(1000).nullable().optional(),
     expireLe: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    validite: validiteRelative.nullable().optional(),
     notes: z.string().trim().max(2000).nullable().optional(),
   })
   .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
@@ -308,6 +366,8 @@ const donneesLot = (d: z.infer<typeof corpsLot>) => ({
   plafondJourTirages: d.effet === "OFFERT" ? (d.plafondJourTirages ?? null) : null,
   plafondJourUtilisations: d.plafondJourUtilisations ?? null,
   expireLe: d.expireLe ? new Date(`${d.expireLe}T00:00:00Z`) : null,
+  validiteDuree: d.validite?.duree ?? null,
+  validiteUnite: d.validite?.unite ?? null,
   notes: d.notes || null,
 });
 
@@ -319,6 +379,8 @@ const reglagesDuLot = (l: Lot): Reglages => ({
   plafondJourTirages: l.plafondJourTirages,
   plafondJourUtilisations: l.plafondJourUtilisations,
   expireLe: l.expireLe,
+  validiteDuree: l.validiteDuree,
+  validiteUnite: l.validiteUnite,
   notes: null,
 });
 
@@ -332,6 +394,7 @@ const vueLot = (l: Lot, n?: { total: number; stock: number; auLieu: number; desa
   plafondJourTirages: l.plafondJourTirages,
   plafondJourUtilisations: l.plafondJourUtilisations,
   expireLe: l.expireLe ? ymd(l.expireLe) : null,
+  validite: l.validiteDuree && l.validiteUnite ? { duree: l.validiteDuree, unite: l.validiteUnite } : null,
   notes: l.notes,
   creeLe: l.createdAt,
   cartes: n ?? { total: 0, stock: 0, auLieu: 0, desactivees: 0 },
@@ -498,6 +561,7 @@ cartesLieuRouter.post(
       if (enStock.length) {
         await db.carteLieu.updateMany({ where: { id: { in: enStock }, lieuId: null }, data: { lieuId: d.lieuId } });
         await tracer(db, enStock, "LIEU", parDe(req), { lieuId: d.lieuId });
+        await demarrerValidite(db, enStock);
       }
       return {
         trouvees: cartes.length,
@@ -524,7 +588,8 @@ cartesLieuRouter.get(
     const [[cartes], credits, [conso]] = await Promise.all([
       prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; utilisees: bigint; restant: bigint | null }[]>`
         SELECT count(*) total,
-          count(*) FILTER (WHERE desactive_le IS NULL AND (expire_le IS NULL OR expire_le >= ${jourJ}::date)) actives,
+          count(*) FILTER (WHERE desactive_le IS NULL AND (expire_le IS NULL OR expire_le >= ${jourJ}::date)
+            AND (validite_fin_le IS NULL OR validite_fin_le >= ${jourJ}::date)) actives,
           count(*) FILTER (WHERE desactive_le IS NOT NULL) desactivees,
           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM utilisations_carte_lieu u WHERE u.carte_id = c.id AND u.accepte AND u.annulee_le IS NULL)) utilisees,
           sum(solde_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant
@@ -640,8 +705,18 @@ cartesLieuRouter.patch(
     // Une carte qui garde du crédit ne devient pas « offert » : le solde serait perdu sans trace
     if (d.effet === "OFFERT" && c.soldeCents > 0) throw new HttpError(400, "SOLDE_RESTANT", "Retirez d'abord le solde restant de la carte avant de la passer en tirages offerts.");
     await prisma.$transaction(async (db) => {
-      await db.carteLieu.update({ where: { id }, data: donnees(d) });
+      const maj = await db.carteLieu.update({ where: { id }, data: donnees(d), select: { validiteDebutLe: true, validiteDuree: true, validiteUnite: true } });
       if (c.lieuId == null && d.lieuId) await tracer(db, [id], "LIEU", parDe(req), { lieuId: d.lieuId });
+      // Durée modifiée sur une validité déjà commencée : la fin est recalculée depuis le même départ ; durée retirée :
+      // plus de validité relative (une nouvelle durée repartirait de zéro)
+      if (maj.validiteDebutLe)
+        await db.carteLieu.update({
+          where: { id },
+          data: maj.validiteDuree && maj.validiteUnite
+            ? { validiteFinLe: finValiditeRelative(maj.validiteDebutLe, maj.validiteDuree, maj.validiteUnite) }
+            : { validiteDebutLe: null, validiteFinLe: null },
+        });
+      else await demarrerValidite(db, [id]);
     });
     res.json({ ok: true });
   })
@@ -663,6 +738,7 @@ cartesLieuRouter.post(
       if (apres < 0) throw new HttpError(400, "SOLDE_NEGATIF", "Le retrait dépasse le solde de la carte.");
       await db.carteLieu.update({ where: { id }, data: { soldeCents: apres } });
       await db.mouvementCarteLieu.create({ data: { carteId: id, montantCents: d.montantCents, soldeApresCents: apres, origine: d.montantCents > 0 ? d.origine! : null, note: d.note || null, parId: req.utilisateur?.id ?? null } });
+      if (d.montantCents > 0) await demarrerValidite(db, [id]);
       return apres;
     });
     res.json({ soldeCents: solde });

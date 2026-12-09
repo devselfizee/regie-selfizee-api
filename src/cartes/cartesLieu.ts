@@ -113,6 +113,28 @@ export function lireCsvCartes(texte: string): { lignes: LigneCsvCarte[]; erreurs
 export const HEURE_BASCULE_NUIT = 12;
 export const nuitExploitation = (instant: Date) => jourEtHeureLocaux(new Date(instant.getTime() - HEURE_BASCULE_NUIT * 3_600_000)).jour;
 
+export type UniteValidite = "NUITS" | "MOIS";
+
+/**
+ * Dernière nuit de validité d'une durée relative qui commence à `debut` (avenant « gestion des cartes », point 9) :
+ * « 1 nuit » est la soirée du départ ; « 12 mois » va jusqu'à la même date un an plus tard, nuit comprise (un 31 devient
+ * le dernier jour d'un mois plus court).
+ */
+export function finValiditeRelative(debut: Date, duree: number, unite: UniteValidite): Date {
+  const nuit = nuitExploitation(debut);
+  if (unite === "NUITS") return new Date(nuit.getTime() + (duree - 1) * 86_400_000);
+  const an = nuit.getUTCFullYear();
+  const mois = nuit.getUTCMonth() + duree;
+  const dernierDuMois = new Date(Date.UTC(an, mois + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(an, mois, Math.min(nuit.getUTCDate(), dernierDuMois)));
+}
+
+/** Fin de validité effective : la plus proche de la date fixe et de la fin de la durée relative (si elle a commencé) */
+export function finValidite(c: { expireLe: Date | null; validiteFinLe: Date | null }): Date | null {
+  if (c.expireLe && c.validiteFinLe) return c.expireLe < c.validiteFinLe ? c.expireLe : c.validiteFinLe;
+  return c.expireLe ?? c.validiteFinLe;
+}
+
 /**
  * Montant le plus haut qu'une commande de nb tirages peut coûter avec ces grilles : nb fois le prix unitaire le plus
  * haut (premier palier, la grille étant dégressive, ou « +1 »). La borne ne vide pas une carte avec un montant inventé.
@@ -123,7 +145,7 @@ export const montantMaxCommande = (grilles: Pick<Grille, "paliers" | "plusUnCent
 /** Les 4 derniers caractères d'un UID (journal, écrans où l'UID complet n'est pas utile) */
 export const finUid = (uid: string) => `…${uid.slice(-4)}`;
 
-type CarteDecision = Pick<CarteLieu, "lieuId" | "effet" | "soldeCents" | "plafondJourCents" | "plafondJourTirages" | "plafondJourUtilisations" | "expireLe" | "desactiveLe">;
+type CarteDecision = Pick<CarteLieu, "lieuId" | "effet" | "soldeCents" | "plafondJourCents" | "plafondJourTirages" | "plafondJourUtilisations" | "expireLe" | "validiteFinLe" | "desactiveLe">;
 
 export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number } | { ok: false; raison: RaisonRefusCarte };
 
@@ -140,7 +162,8 @@ export function deciderCarte(
   // la raison STOCK attend l'accord de l'équipe borne)
   if (!carte || carte.lieuId == null) return { ok: false, raison: "INCONNUE" };
   if (carte.desactiveLe) return { ok: false, raison: "DESACTIVEE" };
-  if (carte.expireLe && nuitExploitation(c.maintenant ?? new Date()).getTime() > carte.expireLe.getTime()) return { ok: false, raison: "EXPIREE" };
+  const fin = finValidite(carte);
+  if (fin && nuitExploitation(c.maintenant ?? new Date()).getTime() > fin.getTime()) return { ok: false, raison: "EXPIREE" };
   // Borne en stock (aucun lieu) ou installée ailleurs
   if (carte.lieuId !== c.lieuBorne) return { ok: false, raison: "LIEU" };
   if (c.montantMax != null && c.montantCents > c.montantMax) return { ok: false, raison: "MONTANT" };

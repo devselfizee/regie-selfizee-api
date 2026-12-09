@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { annulationHorsDelai, deciderCarte, finUid, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
+import { annulationHorsDelai, deciderCarte, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
-import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, messageUidExistant, routeClientPermise } from "../src/routes/cartesLieu.js";
+import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
@@ -14,6 +14,7 @@ const carte = {
   plafondJourTirages: null as number | null,
   plafondJourUtilisations: null as number | null,
   expireLe: null as Date | null,
+  validiteFinLe: null as Date | null,
   desactiveLe: null as Date | null,
 };
 const demande = { lieuBorne: 7, montantCents: 650, nb: 2, dejaJour: { cents: 0, tirages: 0, utilisations: 0 }, maintenant: new Date("2026-11-23T22:15:00Z") };
@@ -226,5 +227,38 @@ describe("cartes vues par un compte client", () => {
     for (const [m, c] of [["GET", "/"], ["GET", "/inconnues"], ["GET", "/stats"], ["GET", "/12"], ["POST", "/12/desactiver"]]) expect(routeClientPermise(m, c)).toBe(true);
     for (const [m, c] of [["GET", "/lots"], ["GET", "/lots/3/export"], ["POST", "/"], ["POST", "/associer"], ["POST", "/12/mouvement"], ["POST", "/12/stock"], ["PATCH", "/12"], ["POST", "/lots/3/import"]])
       expect(routeClientPermise(m, c)).toBe(false);
+  });
+});
+
+describe("validité relative (point 9)", () => {
+  const jour = (d: Date) => d.toISOString().slice(0, 10);
+  it("compte à partir de la nuit d'exploitation du départ", () => {
+    // 16 h à Paris le 09/12
+    const debut = new Date("2026-12-09T15:00:00Z");
+    expect(jour(finValiditeRelative(debut, 12, "MOIS"))).toBe("2027-12-09");
+    expect(jour(finValiditeRelative(debut, 1, "NUITS"))).toBe("2026-12-09");
+    expect(jour(finValiditeRelative(debut, 3, "NUITS"))).toBe("2026-12-11");
+    // 10 h à Paris le 10 : encore la nuit du 9
+    expect(jour(finValiditeRelative(new Date("2026-12-10T09:00:00Z"), 1, "NUITS"))).toBe("2026-12-09");
+  });
+  it("un 31 devient le dernier jour d'un mois plus court", () => {
+    expect(jour(finValiditeRelative(new Date("2027-01-31T15:00:00Z"), 1, "MOIS"))).toBe("2027-02-28");
+    expect(jour(finValiditeRelative(new Date("2027-03-31T15:00:00Z"), 11, "MOIS"))).toBe("2028-02-29");
+  });
+  it("la plus proche de la date fixe et de la fin relative fait foi", () => {
+    const fixe = new Date("2027-12-31T00:00:00Z");
+    const relative = new Date("2027-06-30T00:00:00Z");
+    expect(finValidite({ expireLe: fixe, validiteFinLe: relative })).toEqual(relative);
+    expect(finValidite({ expireLe: relative, validiteFinLe: fixe })).toEqual(relative);
+    expect(finValidite({ expireLe: null, validiteFinLe: null })).toBeNull();
+    const apres = { ...demande, maintenant: new Date("2027-07-01T15:00:00Z") };
+    expect(deciderCarte({ ...carte, expireLe: fixe, validiteFinLe: relative }, apres)).toEqual({ ok: false, raison: "EXPIREE" });
+    expect(deciderCarte({ ...carte, expireLe: fixe }, apres).ok).toBe(true);
+  });
+  it("durée : 120 mois ou 3 650 nuits au plus", () => {
+    expect(validiteRelative.safeParse({ duree: 12, unite: "MOIS" }).success).toBe(true);
+    expect(validiteRelative.safeParse({ duree: 121, unite: "MOIS" }).success).toBe(false);
+    expect(validiteRelative.safeParse({ duree: 365, unite: "NUITS" }).success).toBe(true);
+    expect(validiteRelative.safeParse({ duree: 0, unite: "NUITS" }).success).toBe(false);
   });
 });

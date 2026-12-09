@@ -29,7 +29,9 @@ Ce que la Régie vérifie, dans cet ordre :
 
 1. la carte est enregistrée, sinon `INCONNUE` ;
 2. elle n'est pas désactivée, sinon `DESACTIVEE` ;
-3. elle n'a pas passé sa dernière nuit de validité, sinon `EXPIREE` ;
+3. elle n'a pas passé sa dernière nuit de validité, sinon `EXPIREE`. Deux limites possibles, la plus proche fait
+   foi : une date fixe, et une durée relative (« 12 mois », « 1 nuit »…, avenant « gestion des cartes », point 9)
+   qui commence au premier crédit reçu au lieu (à l'arrivée au lieu pour une carte de tirages offerts) ;
 4. la borne est installée **maintenant** dans le lieu de la carte, sinon `LIEU`. Une borne en stock refuse donc
    toutes les cartes ;
 5. **le montant ne dépasse pas les tarifs**, sinon `MONTANT` (raison ajoutée). Plafond retenu : `nb` fois le prix
