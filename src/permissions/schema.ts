@@ -175,6 +175,11 @@ const GROUPES: Groupe[] = [
         description: "Créer une entreprise, lui rattacher des lieux, créer et inviter ses comptes clients (connexion séparée des salariés), choisir leur profil.",
       },
       {
+        key: "entreprises.se_connecter_comme",
+        label: "Se connecter à la place d'un compte client",
+        description: "Voir la Régie comme le client la voit, avec ses droits et ses lieux, pour l'aider ou vérifier son accès. Chaque connexion et chaque modification faite à sa place sont notées dans l'historique. Jamais pour un compte client.",
+      },
+      {
         key: "comptes_entreprise.manage",
         label: "Gérer les comptes de son entreprise (client admin)",
         description: "Pour un client : inviter des collègues, choisir leur profil et les lieux qu'ils voient, parmi ceux de son entreprise.",
@@ -187,7 +192,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 11, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 12, groups: GROUPES };
 }
 
 /**

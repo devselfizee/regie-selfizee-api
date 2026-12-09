@@ -1,5 +1,5 @@
 import type { NextFunction, Response } from "express";
-import type { User } from "@prisma/client";
+import type { Prisma, User } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { profilApporteur } from "../permissions/droitsProfils.js";
 import { HttpError } from "../lib/http.js";
@@ -25,6 +25,11 @@ export interface UtilisateurRequest extends AuthRequest {
     /** Compte régie : profils ajoutés au sien (client qui est aussi apporteur : le profil apporteur, 03/12/2026) */
     profilsEnPlus?: number[];
   };
+  /**
+   * Salarié connecté à la place du compte client `utilisateur` (en-tête X-Regie-Comme, 09/12/2026) : celui qui agit
+   * vraiment. Absent hors de ce cas. La requête est alors traitée comme celle du client : ses droits, ses lieux.
+   */
+  connectePar?: { id: number; email: string; nom: string; prenom: string };
 }
 
 export const authDesactivee = () => !process.env.KEYCLOAK_URL && process.env.NODE_ENV !== "production";
@@ -133,14 +138,14 @@ export async function utilisateurCourant(req: UtilisateurRequest, res: Response,
           select: champs,
         });
         req.utilisateur = avecPerimetre(dev, true);
-        return next();
+        return await suiteSalarie(req, res, next);
       }
       if (req.realm === "regie") return await compteRegie(req, res, next, email);
       const u = await prisma.user.findUnique({ where: { compte_email: { compte: "KONITYS", email } }, select: champs });
       if (!u?.isActive) return res.status(403).json({ error: "ACCES_NON_ACCORDE" });
       // Périmètre comme avec Keycloak : « tous » sans X-Dev-Droits, sinon selon lieux.view_any (droits simulés)
       req.utilisateur = avecPerimetre(u, await peutVoirTout(req, "lieux.view_any"));
-      return next();
+      return await suiteSalarie(req, res, next);
     }
 
     if (req.realm === "regie") return await compteRegie(req, res, next);
@@ -201,7 +206,7 @@ export async function utilisateurCourant(req: UtilisateurRequest, res: Response,
     }
     // Périmètre des données : décidé une fois par requête, en mode fermé (gateway muet → ses lieux seulement)
     req.utilisateur = avecPerimetre(u, await peutVoirTout(req, "lieux.view_any"));
-    next();
+    await suiteSalarie(req, res, next);
   } catch (err) {
     next(err);
   }
@@ -254,7 +259,7 @@ async function compteRegie(req: UtilisateurRequest, res: Response, next: NextFun
   const sub = req.user?.sub;
   const identifiant = req.user?.preferred_username;
   const email = (emailDev ?? req.user?.email ?? (identifiant?.includes("@") ? identifiant : undefined))?.toLowerCase();
-  const select = { ...champs, entreprise: { select: { actif: true, lieux: { where: { supprimeLe: null }, select: { id: true } } } } } as const;
+  const select = SELECT_REGIE;
   let u = sub ? await prisma.user.findUnique({ where: { compte_keycloakSub: { compte: "REGIE", keycloakSub: sub } }, select }) : null;
   if (!u && email) {
     u = await prisma.user.findUnique({ where: { compte_email: { compte: "REGIE", email } }, select });
@@ -272,10 +277,77 @@ async function compteRegie(req: UtilisateurRequest, res: Response, next: NextFun
       Object.assign(u, identite);
     }
   }
+  await poserCompteRegie(req, u);
+  next();
+}
+
+const SELECT_REGIE = { ...champs, entreprise: { select: { actif: true, lieux: { where: { supprimeLe: null }, select: { id: true } } } } } as const;
+
+/** Le compte régie devient l'utilisateur de la requête : ses lieux (ceux de son entreprise qui lui sont ouverts), jamais « tous » */
+async function poserCompteRegie(req: UtilisateurRequest, u: Prisma.UserGetPayload<{ select: typeof SELECT_REGIE }>) {
   const { entreprise, accesLieux, ...reste } = u;
   const profilsEnPlus = await profilsEnPlusRegie(u);
   req.utilisateur = { ...reste, profilsEnPlus, voitTousLieux: false, lieuIds: entreprise ? lieuxDuCompteRegie(accesLieux.map((a) => a.lieuId), entreprise.lieux.map((l) => l.id)) : [] };
+}
+
+// ─── Connexion à la place d'un compte client (09/12/2026) ───────────────────────────────────────────────────────────
+// Un salarié garde sa propre connexion (jeton du realm konitys) et demande, par l'en-tête X-Regie-Comme: <id du compte>,
+// à être traité comme ce compte client : mêmes droits (ses profils), mêmes lieux, mêmes écrans. Rien ne passe par
+// Keycloak : pas de mot de passe du client, pas de session à son nom. Trois garde-fous :
+//  - le droit entreprises.se_connecter_comme, en mode fermé (gateway muet : refus), vérifié à chaque requête ;
+//  - le compte visé doit pouvoir entrer lui-même (actif, entreprise active) ;
+//  - chaque modification réussie est notée dans le journal d'audit au nom du salarié.
+
+export const EN_TETE_COMME = "x-regie-comme";
+export const DROIT_COMME = "entreprises.se_connecter_comme";
+
+/** Id du compte demandé par l'en-tête, ou null s'il n'est pas un entier positif */
+export function compteDemande(valeur: string | undefined): number | null {
+  const v = valeur?.trim() ?? "";
+  if (!/^[1-9]\d{0,8}$/.test(v)) return null;
+  return Number(v);
+}
+
+/** Le droit de se connecter à la place d'un compte client : jamais accordé par défaut (gateway muet, compte client) */
+export const peutSeConnecterComme = (req: UtilisateurRequest) => peutVoirTout(req, DROIT_COMME);
+
+const refusComme = (message: string) => ({ error: "CONNEXION_COMME_REFUSEE", message });
+
+/** Suite de l'authentification d'un salarié : s'il le demande et qu'il en a le droit, la requête devient celle du client */
+async function suiteSalarie(req: UtilisateurRequest, res: Response, next: NextFunction) {
+  const demande = req.header(EN_TETE_COMME);
+  // Un compte client ne se connecte jamais à la place d'un autre
+  if (!demande || req.realm === "regie") return next();
+  const salarie = req.utilisateur!;
+  const compteId = compteDemande(demande);
+  if (!compteId || !(await peutSeConnecterComme(req))) {
+    console.warn(`Connexion à la place du compte ${compteId ?? "(en-tête invalide)"} refusée à ${salarie.email}`);
+    return res.status(403).json(refusComme("Vous n'avez pas le droit de vous connecter à la place d'un compte client."));
+  }
+  const u = await prisma.user.findUnique({ where: { id: compteId }, select: SELECT_REGIE });
+  if (!u || u.compte !== "REGIE" || !compteRegieAdmis(u)) {
+    return res.status(403).json(refusComme("Ce compte client n'existe plus, ou n'a plus accès à la Régie (compte ou entreprise désactivé)."));
+  }
+  req.connectePar = { id: salarie.id, email: salarie.email, nom: salarie.nom, prenom: salarie.prenom };
+  req.realm = "regie";
+  await poserCompteRegie(req, u);
+  // Trace : ce qui a été modifié à la place du client, au nom du salarié (les routes, elles, notent le client)
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    const chemin = req.originalUrl.split("?")[0];
+    res.on("finish", () => {
+      if (res.statusCode >= 400) return;
+      prisma.auditLog
+        .create({ data: { userId: salarie.id, entite: "compte_client", entiteId: String(u.id), action: "ACTION_A_LA_PLACE", apres: { compte: nomDuCompte(u), methode: req.method, chemin } } })
+        .catch((err) => console.error("Trace d'une action à la place d'un client non écrite :", err));
+    });
+  }
   next();
+}
+
+/** « Prénom Nom (e-mail) », pour le journal d'audit */
+export function nomDuCompte(c: { prenom: string; nom: string; email: string }): string {
+  const nom = [c.prenom, c.nom].filter(Boolean).join(" ");
+  return nom ? `${nom} (${c.email})` : c.email;
 }
 
 /**
