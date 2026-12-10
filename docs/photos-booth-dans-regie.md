@@ -279,6 +279,16 @@ PikCloud et Booth. La valeur en base est celle qu'on lit dans le journal de la b
   `20261208100000_parcours_photo_uuid_forme`, qui avait d'abord ramené les anciens parcours à la forme avec tirets. La
   valeur d'origine des parcours reste dans `parcours.brut`.
 
+**Séance à cheval sur minuit (08/12) :** la borne date l'identifiant du parcours au début de la séance et celui de la
+vente au paiement. Exemple réel sur la C260 :
+- parcours `C260-20261204-VEVNQF`, du 04/12 à 13:16 au 05/12 à 00:46, avec son `photo_uuid` ;
+- ventes `C260-20261205-VEVNQF-1` à `-7`, payées entre 00:43 et 00:46.
+
+Comme la Régie reliait la vente au parcours par l'identifiant exact, ces ventes restaient sans parcours : pas de code
+d'événement, donc ni aperçu Booth ni lien. La Régie cherche maintenant, pour la même borne et le même code de séance,
+le parcours du même jour d'abord, puis celui des deux jours d'avant (`seancesPossibles`, `src/codes/codes.ts`). C'est
+appliqué aux aperçus, au récap de la commande (parcours et paiements de la séance) et aux photos vendues de la galerie.
+
 **Galerie :** nouvelle route `GET /api/lieux/:id/medias/booth/:bid?du=&au=&page=` (`src/routes/medias.ts`, logique dans
 `src/lib/photosBooth.ts`). Le résumé de la galerie (`/api/lieux/:id/medias/resume`) liste aussi les créneaux booth du
 lieu (`booth`), pour le sélecteur.

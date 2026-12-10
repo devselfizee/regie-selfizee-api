@@ -13,7 +13,7 @@ import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib
 import { lienPageSouvenir } from "../config-evenement/generation.js";
 import { lienBooth, raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
-import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente } from "../codes/codes.js";
+import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente, seancesPossibles } from "../codes/codes.js";
 
 // Recherche de ventes et remboursements (admin). La borne ne rembourse jamais :
 // un remboursement est saisi ici, rattaché à la vente d'origine (avenant synchro, § 3.7).
@@ -230,23 +230,32 @@ ventesRouter.get(
     });
     if (!v) throw new HttpError(404, "INTROUVABLE");
     const carteTest = v.test && v.carteFin ? await prisma.carteTest.findUnique({ where: { derniersChiffres: v.carteFin }, select: { nom: true } }) : null;
-    // Séance : l'identifiant sans son n° de paiement (S180-20261016-Z95FN7-1 → S180-20261016-Z95FN7)
+    // Séance : l'identifiant sans son n° de paiement (S180-20261016-Z95FN7-1 → S180-20261016-Z95FN7). La borne date
+    // chaque vente au paiement et le parcours au début de la séance : une séance à cheval sur minuit a des identifiants
+    // de deux jours (voir seancesPossibles).
     const seance = seanceDeVente(v.transactionIdModule);
-    const [paiementsSeance, parcours, motifs] = await Promise.all([
+    const seances = seancesPossibles(v.transactionIdModule);
+    const [paiementsSeance, parcoursPossibles, motifs] = await Promise.all([
       prisma.transaction.findMany({
-        where: { borneId: v.borneId, transactionIdModule: { startsWith: `${seance}-` }, statut: { not: "REMBOURSEE" } },
+        where: {
+          borneId: v.borneId,
+          OR: seancesPossibles(v.transactionIdModule, [1, 0, -1]).map((s) => ({ transactionIdModule: { startsWith: `${s}-` } })),
+          statut: { not: "REMBOURSEE" },
+        },
         orderBy: { horodatage: "asc" },
         select: { id: true, transactionIdModule: true, horodatage: true, statut: true, montantTtcCents: true, produitCode: true, produitLibelle: true, nbTirages: true, moyenPaiement: true },
       }),
-      prisma.parcours.findUnique({
-        where: { borneId_parcoursId: { borneId: v.borneId, parcoursId: seance } },
-        select: { debut: true, fin: true, dureeS: true, issue: true, etapes: true, cadre: true, photos: true, tirages: true, photoUuid: true, evenement: true },
+      prisma.parcours.findMany({
+        where: { borneId: v.borneId, parcoursId: { in: seances } },
+        select: { parcoursId: true, debut: true, fin: true, dureeS: true, issue: true, etapes: true, cadre: true, photos: true, tirages: true, photoUuid: true, evenement: true },
       }),
       // Motifs des remboursements (journal d'audit)
       v.derivees.length
         ? prisma.auditLog.findMany({ where: { entite: "transaction", entiteId: v.id.toString(), action: "REMBOURSEMENT" }, orderBy: { createdAt: "asc" }, select: { apres: true } })
         : Promise.resolve([]),
     ]);
+    // Parcours de la séance : celui du même jour d'abord (son identifiant est renvoyé avec lui)
+    const parcours = seances.map((id) => parcoursPossibles.find((p) => p.parcoursId === id)).find((p) => !!p) ?? null;
     // Codes de remise de la vente (envoyé avec elle, ou utilisé pendant sa séance) et leur remise
     const nomsCodes = (await codesDesVentes([v])).get(v.id) ?? [];
     const codesRemise = nomsCodes.length

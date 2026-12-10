@@ -5,7 +5,7 @@ import { prisma } from "./prisma.js";
 import { HttpError } from "./http.js";
 import { FUSEAU_METIER } from "./temps.js";
 import { VENTE_REELLE, ventesDesSeances } from "./seancesVentes.js";
-import { seanceDeVente } from "../codes/codes.js";
+import { parcoursDeVente, seancesPossibles } from "../codes/codes.js";
 import { identifiantSeance } from "../synchro-pikcloud/json-seance.js";
 
 // Photos des événements booth (docs/photos-booth-dans-regie.md). Un événement booth programmé sur un lieu tourne sur une
@@ -87,15 +87,23 @@ export async function seancesBooth(
   const resultat = new Map<bigint, SeanceBooth>();
   if (!ventes.length) return resultat;
   const parBorne = new Map<number, Set<string>>();
-  for (const v of ventes) parBorne.set(v.borneId, (parBorne.get(v.borneId) ?? new Set()).add(seanceDeVente(v.transactionIdModule)));
+  for (const v of ventes) {
+    const ids = parBorne.get(v.borneId) ?? new Set<string>();
+    for (const id of seancesPossibles(v.transactionIdModule)) ids.add(id);
+    parBorne.set(v.borneId, ids);
+  }
   const parcours = await prisma.parcours.findMany({
     where: { OR: [...parBorne].map(([borneId, seances]) => ({ borneId, parcoursId: { in: [...seances] } })) },
     select: { borneId: true, parcoursId: true, evenement: true, photoUuid: true, debut: true, fin: true },
   });
   if (!parcours.length) return resultat;
   const booth = await codesBooth(parcours.map((p) => p.evenement));
-  const seances = new Map(parcours.filter((p) => booth.has(p.evenement)).map((p) => [cle(p), p]));
-  const seanceDe = (v: (typeof ventes)[number]) => seances.get(`${v.borneId}|${seanceDeVente(v.transactionIdModule)}`);
+  const tous = new Map(parcours.map((p) => [cle(p), p]));
+  // Parcours de la séance (au besoin daté de la veille : séance payée après minuit), s'il est d'un événement booth
+  const seanceDe = (v: (typeof ventes)[number]) => {
+    const p = parcoursDeVente(tous, v);
+    return p && booth.has(p.evenement) ? p : undefined;
+  };
   const sansUuid = new Map<string, ParcoursSeance>();
   for (const v of ventes) {
     const p = seanceDe(v);

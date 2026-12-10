@@ -1,13 +1,14 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
-import { seanceDeVente } from "../codes/codes.js";
+import { parcoursDeVente, seancesPossibles } from "../codes/codes.js";
 
 // Lien entre les ventes et les séances (photo_uuid PikCloud), commun à la galerie, à la fiche d'un média et à la page
 // Paiements, pour qu'elles disent toutes la même chose (retour de Seb du 04/12 : « on ne sait plus qui est payé ») :
 // 1. le photo_uuid envoyé avec la vente (transactions.pikcloud_uuid) ;
 // 2. sinon le parcours de la séance : même borne, identifiant de vente = code de séance + « -n »
-//    (S352-20261204-ZURV9N-2 → parcours S352-20261204-ZURV9N), dont le photo_uuid est celui de la photo (pour un
-//    événement booth sans photo_uuid envoyé : retrouvé chez Booth par l'heure, voir lib/photosBooth.ts) ;
+//    (S352-20261204-ZURV9N-2 → parcours S352-20261204-ZURV9N ; daté d'un jour plus tôt pour une séance payée après
+//    minuit, voir seancesPossibles), dont le photo_uuid est celui de la photo (pour un événement booth sans photo_uuid
+//    envoyé : retrouvé chez Booth par l'heure, voir lib/photosBooth.ts) ;
 // 3. sinon, par la borne et l'heure (approximatif) : voir rapprocherParHeure.
 
 /** Vraie vente d'une séance : acceptée, débitée, hors cartes de test, pas à 0 € */
@@ -50,15 +51,12 @@ export async function photoUuidsDesVentes(ventes: { id: bigint; borneId: number;
   });
   if (!sans.length) return resultat;
   const parcours = await prisma.parcours.findMany({
-    where: {
-      photoUuid: { not: null },
-      OR: [...parBorne(sans)].map(([borneId, vs]) => ({ borneId, parcoursId: { in: [...new Set(vs.map((v) => seanceDeVente(v.transactionIdModule)))] } })),
-    },
+    where: { OR: [...parBorne(sans)].map(([borneId, vs]) => ({ borneId, parcoursId: { in: [...new Set(vs.flatMap((v) => seancesPossibles(v.transactionIdModule)))] } })) },
     select: { borneId: true, parcoursId: true, photoUuid: true },
   });
-  const seances = new Map(parcours.map((p) => [`${p.borneId}|${p.parcoursId}`, p.photoUuid!]));
+  const seances = new Map(parcours.map((p) => [`${p.borneId}|${p.parcoursId}`, p.photoUuid]));
   for (const v of sans) {
-    const u = seances.get(`${v.borneId}|${seanceDeVente(v.transactionIdModule)}`);
+    const u = parcoursDeVente(seances, v);
     if (u) resultat.set(v.id, u);
   }
   return resultat;
@@ -83,6 +81,8 @@ export async function ventesDesSeances(photoUuids: string[], where: Prisma.Trans
   }
   if (parcours.length) {
     const seances = new Map(parcours.map((p) => [`${p.borneId}|${p.parcoursId}`, p.photoUuid!]));
+    // Fenêtre de chaque borne : du début du premier parcours à la fin du dernier (une séance payée après minuit a un
+    // parcours daté de la veille, retrouvé par parcoursDeVente)
     const ventes = await prisma.transaction.findMany({
       where: {
         AND: [
@@ -99,7 +99,7 @@ export async function ventesDesSeances(photoUuids: string[], where: Prisma.Trans
     });
     for (const v of ventes) {
       if (vues.has(v.id)) continue;
-      const u = seances.get(`${v.borneId}|${seanceDeVente(v.transactionIdModule)}`);
+      const u = parcoursDeVente(seances, v);
       // Vente qui porte un autre photo_uuid que celui du parcours : c'est le sien qui compte
       if (!u || (v.pikcloudUuid && v.pikcloudUuid !== u)) continue;
       vues.add(v.id);

@@ -543,6 +543,41 @@ describe("galerie : créneau booth", () => {
 
   // C260 (08/12/2026) : la borne envoie un UUID de 32 hexadécimaux sans tirets, que Booth garde ainsi. Avec tirets, Booth
   // répond 404 (la case « ? » restait affichée) : la Régie le garde donc sans tirets, elle aussi.
+  // C260 (05/12/2026) : la borne date le parcours au début de la séance et la vente au paiement. Séance commencée à 13:16
+  // et payée après minuit : parcours de la veille (…-20261105-…), ventes du lendemain (…-20261106-…-1, -2).
+  it("séance payée après minuit : la vente retrouve le parcours daté de la veille (aperçu, paiements, galerie)", async () => {
+    const uuid = "341db0754939443092c9bc77ef2ec6dd";
+    const lot = await prisma.importLot.create({ data: { source: "API", type: "PARCOURS", payloadSha256: "5".repeat(64), payload: {}, statut: "OK" } });
+    await prisma.parcours.create({
+      data: {
+        borneId: borneS12, parcoursId: "S12-20261105-VEVNQF", importId: lot.id, lieuId: lieuA, evenement: "LIBM", kit: "nightlife", photoUuid: uuid,
+        debut: new Date("2026-11-05T12:16:35Z"), fin: new Date("2026-11-05T23:46:05Z"), jourLocal: new Date("2026-11-05T00:00:00Z"), heureLocale: 13,
+        dureeS: 41370, issue: "validee", etapes: {}, photos: 1, tirages: 2, brut: {},
+      },
+    });
+    const typeModule = await prisma.typeModulePaiement.findFirstOrThrow();
+    for (const [n, h] of [[1, "2026-11-05T23:43:10Z"], [2, "2026-11-05T23:45:40Z"]] as const)
+      await prisma.transaction.create({
+        data: {
+          borneId: borneS12, transactionIdModule: `S12-20261106-VEVNQF-${n}`, lieuId: lieuA, horodatage: new Date(h), offsetMinutes: 60, jourLocal: new Date("2026-11-06T00:00:00Z"),
+          montantTtcCents: 350, tauxTvaBp: 2000, montantHtCents: 292, statut: "ACCEPTEE", typeModuleId: typeModule.id, moyenPaiement: "CB", produitCode: "PHOTO", nbTirages: 1,
+          logicielVersion: "2.0.3495", importId: lot.id,
+        },
+      });
+    const d = (await admin.get(`/api/ventes/${await venteId("S12-20261106-VEVNQF-2")}`).expect(200)).body;
+    expect(d).toMatchObject({
+      photoBooth: true, photoUrl: `https://booth.exemple.fr/p-vignette/LIBM/${uuid}`,
+      parcours: { parcoursId: "S12-20261105-VEVNQF", evenement: "LIBM", photoUuid: uuid },
+    });
+    expect(d.seance.paiements.map((p: { transactionIdModule: string }) => p.transactionIdModule)).toEqual(["S12-20261106-VEVNQF-1", "S12-20261106-VEVNQF-2"]);
+    expect(appels).toHaveLength(0);
+
+    // Galerie : la photo de Booth est marquée vendue
+    reponseBooth({ total: 1, page: 1, par_page: 48, photos: [photoBooth(uuid, "S12", "2026-11-06 00:42:55")] });
+    const g = (await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(200)).body;
+    expect(g.photos[0]).toMatchObject({ uuid, vendue: true });
+  });
+
   it("UUID de 32 caractères : gardé sans tirets comme chez Booth (aperçu, photo retrouvée, galerie)", async () => {
     const compact = "25895771d5874da9a0dd8ef131153e88";
     const autre = "0f8c1c2e5b7a4c1e9d2a3f4b5c6d7e8f";
