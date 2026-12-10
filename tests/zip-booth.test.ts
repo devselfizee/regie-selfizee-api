@@ -171,7 +171,8 @@ describe("dépôt du zip d'un événement booth sur mesure", () => {
 
   it("droits : dépôt et case avec evenements.edit, téléchargement avec evenements.view ; périmètre du commercial", async () => {
     const id = await creneau(lieuA, "EF56");
-    const idB = await creneau(lieuB, "EF56");
+    // Un autre code chez Bob : le même fermerait le zip à Alice (test suivant)
+    const idB = await creneau(lieuB, "EF57");
     const corps = await zip({ "config.json": config("EF56") });
     const lecteur = en("alice@test.fr", "evenements.view");
     const editeur = en("alice@test.fr", "evenements.view,evenements.edit");
@@ -183,6 +184,32 @@ describe("dépôt du zip d'un événement booth sur mesure", () => {
     await deposer(lieuB, idB, corps, editeur).expect(404);
     await editeur.get(`/api/lieux/${lieuB}/evenements-booth/${idB}/zip`).expect(404);
     await en("alice@test.fr", "lieux.view").get(`/api/lieux/${lieuA}/evenements-booth/${id}/zip`).expect(403);
+  });
+
+  it("code programmé sur un lieu hors du périmètre : zip fermé (dépôt, case, téléchargement), le créneau reste permis ; rouvert quand le code n'est plus programmé ailleurs", async () => {
+    // Bob a un événement booth sur son lieu ; Alice (lieu A seulement) programme le même code chez elle
+    const idB = await creneau(lieuB, "KL90");
+    const alice = en("alice@test.fr", "evenements.view,evenements.edit");
+    const id = (await alice.post(`/api/lieux/${lieuA}/evenements-booth`).send({ code: "KL90", dateDebut: "2026-11-28", dateFin: "2026-11-28" }).expect(201)).body.id as number;
+    const piege = await zip({ "config.json": config("KL90"), "Frames/cadre.png": "autre cadre" });
+    expect((await deposer(lieuA, id, piege, alice).expect(403)).body.error).toBe("ZIP_AUTRES_LIEUX");
+    expect(await prisma.zipBooth.count()).toBe(0);
+    expect(existsSync(join(dossier, "evenements-booth", "KL90"))).toBe(false);
+    expect((await alice.get(`/api/lieux/${lieuA}/evenements-booth`).expect(200)).body[0]).toMatchObject({ code: "KL90", autresLieux: 1, zipVerrouille: true, zip: null });
+
+    // Le zip déposé par quelqu'un qui gère les deux lieux : Alice le voit, sans pouvoir le décocher ni le télécharger
+    const bon = await zip({ "config.json": config("KL90") });
+    expect((await deposer(lieuB, idB, bon).expect(201)).body).toMatchObject({ zipVerrouille: false, zip: { actif: true, version: 1 } });
+    expect((await alice.put(`/api/lieux/${lieuA}/evenements-booth/${id}/sur-mesure`).send({ actif: false }).expect(403)).body.error).toBe("ZIP_AUTRES_LIEUX");
+    expect((await alice.get(`/api/lieux/${lieuA}/evenements-booth/${id}/zip`).expect(403)).body.error).toBe("ZIP_AUTRES_LIEUX");
+    expect(await prisma.zipBooth.findUniqueOrThrow({ where: { code: "KL90" } })).toMatchObject({ actif: true, version: 1 });
+    expect(Buffer.compare(readFileSync(fichier("KL90", 1)), bon)).toBe(0);
+    // Ses dates et son nom restent à elle
+    await alice.put(`/api/lieux/${lieuA}/evenements-booth/${id}`).send({ code: "KL90", nom: "Soirée", dateDebut: "2026-11-29", dateFin: "2026-11-29" }).expect(200);
+
+    // Le code n'est plus programmé chez Bob : le zip ne sert plus que le lieu d'Alice
+    await prisma.evenementBooth.delete({ where: { id: idB } });
+    expect((await deposer(lieuA, id, piege, alice).expect(201)).body).toMatchObject({ autresLieux: 0, zipVerrouille: false, zip: { version: 2 } });
   });
 });
 

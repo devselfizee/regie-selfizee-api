@@ -22,7 +22,10 @@ Référence : *Mise à jour automatique des événements sur les bornes*, passé
   la version servie, le fichier déposé (nom, taille, date, auteur, empreinte), la case **« Événement sur mesure »**, le
   dépôt d'une nouvelle version, et les bornes du lieu avec la version de leur logiciel.
 - **Un zip par code booth** : il vaut pour tous les créneaux de ce code, sur tous les lieux où il est programmé. La
-  fenêtre prévient quand le code est aussi programmé ailleurs.
+  fenêtre prévient quand le code est aussi programmé ailleurs. Déposer le zip, cocher ou décocher la case et
+  télécharger le zip demandent donc l'accès à **tous** ces lieux (03/12/2026) : un utilisateur limité à certains lieux
+  voit l'état du zip mais ne peut pas y toucher si le code est aussi programmé sur un lieu qu'il ne gère pas (403
+  `ZIP_AUTRES_LIEUX`). Sans cela, programmer chez soi le code d'un autre lieu suffisait à en remplacer le zip.
 - **Chaque dépôt = une version de plus** (1, 2, 3…), avec sa taille et son empreinte SHA-256, et coche la case. La
   version précédente reste disponible un temps pour une borne en plein téléchargement.
 - **Décocher la case** : le programme renvoie `version: 0`, la borne reprend la version de booth. **Recocher** : le
