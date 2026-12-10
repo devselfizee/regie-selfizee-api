@@ -221,6 +221,10 @@ export const DROITS_COMPTES_REGIE = new Set([
   // Photos des séances et contacts laissés par les invités
   "medias.view",
   "souvenir.contacts_view",
+  // Cartes du lieu (avenant « gestion des cartes ») : voir les cartes de ses lieux (onglet Cartes) et les activer au
+  // comptoir (mode B). Ni crédit ni réglages : cartes_lieu.edit reste à Selfizee.
+  "cartes_lieu.view",
+  "cartes_lieu.activer",
   // Client admin : les comptes de son entreprise
   "pages.mon_entreprise.view",
   "comptes_entreprise.manage",
