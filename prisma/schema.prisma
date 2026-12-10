@@ -2010,10 +2010,19 @@ enum ZoneCarte {
   RESEAU
 }
 
+// REPORT : solde reporté d'une carte remplacée (perdue, volée, abîmée) ; déjà compté à sa vente, hors CA
 enum OrigineCreditCarte {
   VENDU
   OFFERT
   TEST
+  REPORT
+}
+
+// Motif du remplacement d'une carte
+enum MotifRemplacementCarte {
+  PERDUE
+  VOLEE
+  ABIMEE
 }
 
 model CarteLieu {
@@ -2061,11 +2070,17 @@ model CarteLieu {
   activeeLe               DateTime?           @map("activee_le") @db.Timestamptz(3)
   activeeParId            Int?                @map("activee_par_id")
   desactiveLe             DateTime?           @map("desactive_le") @db.Timestamptz(3)
+  // Remplacement (carte perdue, volée, abîmée) : la carte est désactivée, son solde et ses réglages passent à la
+  // nouvelle carte. Une annulation de borne qui arrive ensuite est rendue à la carte qui la remplace.
+  remplaceeParId          Int?                    @unique @map("remplacee_par_id")
+  motifRemplacement       MotifRemplacementCarte? @map("motif_remplacement")
   notes                   String?
   creeParId               Int?                @map("cree_par_id")
   createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt               DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  remplaceePar CarteLieu?             @relation("RemplacementCarte", fields: [remplaceeParId], references: [id], onDelete: SetNull)
+  remplace     CarteLieu?             @relation("RemplacementCarte")
   lieu         Lieu?                  @relation(fields: [lieuId], references: [id], onDelete: Restrict)
   lot          LotCartesLieu?         @relation(fields: [lotId], references: [id], onDelete: SetNull)
   creePar      User?                  @relation("CarteLieuCreePar", fields: [creeParId], references: [id], onDelete: SetNull)

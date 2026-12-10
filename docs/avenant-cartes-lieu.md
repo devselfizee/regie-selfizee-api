@@ -112,3 +112,8 @@ sa raison et son heure, visibles sur la fiche de la carte.
 - **Désactiver une carte** perdue, volée ou copiée : les bornes la refusent dès la présentation suivante.
 - **L'historique** liste chaque présentation : acceptée ou refusée avec sa raison, montant, annulation éventuelle
   et vente reliée.
+- **Remplacer une carte** perdue, volée ou abîmée (fiche de la carte, Selfizee seulement) : l'ancienne est désactivée
+  d'abord, puis son solde (part payée et part offerte) et ses réglages passent à la nouvelle carte, avec la même fin de
+  validité. La nouvelle est une carte en stock (par son numéro) ou une carte passée à une borne. Le crédit reporté a
+  l'origine « Report » : déjà compté à la vente, il n'entre pas dans le CA. Une annulation de borne qui arrive après le
+  remplacement est rendue à la nouvelle carte. Côté borne, rien ne change.

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { annulationHorsDelai, dansLaZone, deciderCarte, partOffert, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, lireReferenceCarte, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
-import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, lundis, zoneCarte, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
+import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, corpsRemplacement, lieuxClient, lundis, zoneCarte, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
@@ -342,4 +342,20 @@ describe("évolution par semaine", () => {
     expect(lundis(new Date("2026-12-14T00:00:00Z"), 1)).toEqual(["2026-12-14"]);
   });
   it("un compte client peut lire l'évolution de ses lieux", () => expect(routeClientPermise("GET", "/stats/semaines")).toBe(true));
+});
+
+describe("remplacement d'une carte (perdue, volée, abîmée)", () => {
+  it("demande le motif et une seule nouvelle carte : numéro en stock ou UID lu par une borne", () => {
+    expect(corpsRemplacement.safeParse({ motif: "PERDUE", numero: "SZ-004188" }).success).toBe(true);
+    expect(corpsRemplacement.safeParse({ motif: "VOLEE", uid: "04:a1:b2:c3" }).success).toBe(true);
+    expect(corpsRemplacement.safeParse({ motif: "PERDUE" }).success).toBe(false);
+    expect(corpsRemplacement.safeParse({ motif: "PERDUE", numero: "SZ-004188", uid: "04A1B2C3" }).success).toBe(false);
+    expect(corpsRemplacement.safeParse({ motif: "OUBLIEE", numero: "SZ-004188" }).success).toBe(false);
+    expect(corpsRemplacement.safeParse({ motif: "ABIMEE", uid: "pas un uid" }).success).toBe(false);
+  });
+  it("le crédit reporté n'est pas offert et ne se saisit pas à la main", () => {
+    expect(partOffert(1500, 500, 1500)).toBe(500);
+    expect(corpsMouvement.safeParse({ montantCents: 1000, origine: "REPORT" }).success).toBe(false);
+  });
+  it("un compte client ne remplace pas une carte (réservé à Selfizee)", () => expect(routeClientPermise("POST", "/12/remplacer")).toBe(false));
 });

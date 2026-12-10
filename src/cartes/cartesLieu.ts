@@ -195,7 +195,7 @@ export async function groupeDuLieu(lieuId: number): Promise<{ entreprise: string
 }
 
 /** Un crédit offert ou de test entre dans la part offerte ; un crédit vendu, dans la part payée */
-export const estOffert = (origine: "VENDU" | "OFFERT" | "TEST" | null | undefined) => origine === "OFFERT" || origine === "TEST";
+export const estOffert = (origine: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null | undefined) => origine === "OFFERT" || origine === "TEST";
 
 export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number; offertCents: number } | { ok: false; raison: RaisonRefusCarte };
 
@@ -416,8 +416,24 @@ export async function annulerUtilisation(borneId: number, utilisationId: string,
           return { ok: true as const, annulee: false };
         }
         if (u.carteId && u.montantDebiteCents > 0) {
-          await db.$queryRaw`SELECT id FROM cartes_lieu WHERE id = ${u.carteId} FOR UPDATE`;
-          await db.carteLieu.update({ where: { id: u.carteId }, data: { soldeCents: { increment: u.montantDebiteCents }, soldeOffertCents: { increment: u.montantOffertCents } } });
+          // Carte remplacée depuis (perdue, volée) : le montant revient à la carte qui la remplace, tracé sur celle-ci
+          let cible = u.carteId;
+          for (let i = 0; i < 20; i++) {
+            const [c] = await db.$queryRaw<{ remplacee_par_id: number | null }[]>`SELECT remplacee_par_id FROM cartes_lieu WHERE id = ${cible} FOR UPDATE`;
+            if (!c?.remplacee_par_id) break;
+            cible = c.remplacee_par_id;
+          }
+          const apres = await db.carteLieu.update({
+            where: { id: cible },
+            data: { soldeCents: { increment: u.montantDebiteCents }, soldeOffertCents: { increment: u.montantOffertCents } },
+            select: { soldeCents: true },
+          });
+          if (cible !== u.carteId) {
+            const origine = await db.carteLieu.findUniqueOrThrow({ where: { id: u.carteId }, select: { numero: true } });
+            await db.mouvementCarteLieu.create({
+              data: { carteId: cible, montantCents: u.montantDebiteCents, soldeApresCents: apres.soldeCents, origine: "REPORT", note: `Tirage annulé par la borne sur ${formatNumero(origine.numero)} (carte remplacée)`, createdAt: maintenant },
+            });
+          }
         }
         await db.utilisationCarteLieu.update({ where: { id: u.id }, data: { annuleeLe: maintenant, annulationRaison: raison } });
         return { ok: true as const, annulee: true };

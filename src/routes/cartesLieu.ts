@@ -313,7 +313,7 @@ async function demarrerValidite(db: Db, ids: number[], maintenant = new Date()) 
 async function entrerCartes(
   db: Db,
   cartes: { uid: string; numero?: number | null; jeton?: string | null }[],
-  o: { lieuId: number | null; lotId: number | null; reglages: Reglages; soldeCents: number; origineSolde: "VENDU" | "OFFERT" | "TEST" | null; parId: number | null; activation?: boolean }
+  o: { lieuId: number | null; lotId: number | null; reglages: Reglages; soldeCents: number; origineSolde: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null; parId: number | null; activation?: boolean }
 ) {
   const valeur = o.reglages.effet === "DEBITE" ? o.soldeCents : 0;
   // Carte à activer (mode B) : rien n'est crédité à l'entrée, la valeur l'est à l'activation
@@ -646,7 +646,7 @@ cartesLieuRouter.get(
           sum(solde_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant,
           sum(solde_offert_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant_offert
         FROM cartes_lieu c WHERE lieu_id = ${lieuId}`,
-      prisma.$queryRaw<{ origine: "VENDU" | "OFFERT" | "TEST" | null; cents: bigint }[]>`
+      prisma.$queryRaw<{ origine: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null; cents: bigint }[]>`
         SELECT m.origine, sum(m.montant_cents) cents FROM mouvements_carte_lieu m JOIN cartes_lieu c ON c.id = m.carte_id
         WHERE c.lieu_id = ${lieuId} AND m.montant_cents > 0 GROUP BY m.origine`,
       prisma.$queryRaw<{ consomme: bigint | null; consomme_offert: bigint | null; tirages_payes: bigint | null; tirages_offerts: bigint | null; utilisations: bigint }[]>`
@@ -662,7 +662,7 @@ cartesLieuRouter.get(
         FROM utilisations_carte_lieu u JOIN cartes_lieu c ON c.id = u.carte_id
         WHERE u.accepte AND u.annulee_le IS NULL AND (c.lieu_id = ${lieuId} OR u.lieu_id = ${lieuId})`,
     ]);
-    const credit = (o: "VENDU" | "OFFERT" | "TEST" | null) => Number(credits.find((c) => c.origine === o)?.cents ?? 0);
+    const credit = (o: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null) => Number(credits.find((c) => c.origine === o)?.cents ?? 0);
     res.json({
       cartes: {
         total: Number(cartes.total),
@@ -673,7 +673,7 @@ cartesLieuRouter.get(
         activees: Number(cartes.activees),
       },
       // Crédits saisis avant le 08/12/2026 : sans origine
-      credit: { vendu: credit("VENDU"), offert: credit("OFFERT"), test: credit("TEST"), sansOrigine: credit(null), consomme: Number(conso.consomme ?? 0), consommeOffert: Number(conso.consomme_offert ?? 0), restant: Number(cartes.restant ?? 0), restantOffert: Number(cartes.restant_offert ?? 0) },
+      credit: { vendu: credit("VENDU"), offert: credit("OFFERT"), test: credit("TEST"), report: credit("REPORT"), sansOrigine: credit(null), consomme: Number(conso.consomme ?? 0), consommeOffert: Number(conso.consomme_offert ?? 0), restant: Number(cartes.restant ?? 0), restantOffert: Number(cartes.restant_offert ?? 0) },
       // Utilisations hors du lieu d'origine (zone groupe ou réseau)
       horsLieu: { ailleursCents: Number(croises.ailleurs_cents ?? 0), ailleurs: Number(croises.ailleurs), exterieuresCents: Number(croises.exterieures_cents ?? 0), exterieures: Number(croises.exterieures) },
       tirages: { payes: Number(conso.tirages_payes ?? 0), offerts: Number(conso.tirages_offerts ?? 0), utilisations: Number(conso.utilisations) },
@@ -886,6 +886,8 @@ cartesLieuRouter.get(
         lot: { select: { id: true, nom: true } },
         creePar: { select: { prenom: true, nom: true } },
         activeePar: { select: { prenom: true, nom: true } },
+        remplaceePar: { select: { id: true, numero: true } },
+        remplace: { select: { id: true, numero: true, motifRemplacement: true } },
       },
     });
     if (!c) throw new HttpError(404, "INTROUVABLE");
@@ -930,9 +932,13 @@ cartesLieuRouter.get(
       activeePar: c.activeePar,
       // Zone GROUPE : l'entreprise du lieu d'origine et ses lieux (vide : la carte ne marche que dans son lieu)
       groupe: c.zone === "GROUPE" && c.lieuId ? await groupeDuLieu(c.lieuId) : null,
+      // Remplacement : la carte qui remplace celle-ci, ou celle qu'elle remplace (avec le motif)
+      remplaceePar: c.remplaceePar ? { id: c.remplaceePar.id, numero: formatNumero(c.remplaceePar.numero) } : null,
+      motifRemplacement: c.motifRemplacement,
+      remplace: c.remplace ? { id: c.remplace.id, numero: formatNumero(c.remplace.numero), motif: c.remplace.motifRemplacement } : null,
       messages,
       historique: gestes.map((g) => {
-        const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number; valeurCents?: number };
+        const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number; valeurCents?: number; numero?: string; motif?: string };
         return {
           id: String(g.id),
           le: g.createdAt,
@@ -941,6 +947,9 @@ cartesLieuRouter.get(
           lieu: a.lieuId ? (nomsLieux.get(a.lieuId) ?? null) : null,
           soldeRetireCents: a.soldeRetireCents ?? null,
           valeurCents: a.valeurCents ?? null,
+          // Remplacement : numéro de l'autre carte et motif
+          numero: a.numero ?? null,
+          motif: a.motif ?? null,
         };
       }),
       aujourdhui: { cents: Number(jour[0]?.cents ?? 0), tirages: Number(jour[0]?.tirages ?? 0), utilisations: Number(jour[0]?.utilisations ?? 0) },
@@ -1046,6 +1055,101 @@ cartesLieuRouter.post(
       await tracer(db, [id], actif ? "REACTIVATION" : "DESACTIVATION", parDe(req));
     });
     res.json({ ok: true });
+  })
+);
+
+export const MOTIFS_REMPLACEMENT = { PERDUE: "perdue", VOLEE: "volée", ABIMEE: "abîmée" } as const;
+
+// Nouvelle carte : une carte en stock (numéro imprimé) ou une carte pas encore enregistrée (UID lu par une borne)
+export const corpsRemplacement = z
+  .object({
+    motif: z.enum(["PERDUE", "VOLEE", "ABIMEE"]),
+    numero: z.string().trim().min(1).max(40).optional(),
+    uid: uidValide.optional(),
+  })
+  .refine((d) => !!d.numero !== !!d.uid, { message: "Choisissez la nouvelle carte : son numéro (carte en stock) ou une carte passée à une borne.", path: ["numero"] });
+
+/**
+ * Remplacement d'une carte perdue, volée ou abîmée : l'ancienne est désactivée d'abord (verrouillée, elle ne débite plus
+ * rien), son solde (part payée et part offerte) et ses réglages passent à la nouvelle, avec la même fin de validité. Le
+ * crédit reporté a l'origine REPORT : déjà compté à la vente, il n'entre pas dans le CA.
+ */
+cartesLieuRouter.post(
+  "/:id/remplacer",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const id = z.coerce.number().int().parse(req.params.id);
+    const d = corpsRemplacement.parse(req.body);
+    const numero = d.numero ? lireNumero(d.numero) : null;
+    if (d.numero && !numero) throw new HttpError(400, "NUMERO_INVALIDE", "Numéro de carte non reconnu (ex. SZ-004127).");
+    const motif = MOTIFS_REMPLACEMENT[d.motif];
+    try {
+      const r = await prisma.$transaction(async (db) => {
+        const [verrou] = await db.$queryRaw<{ id: number }[]>`SELECT id FROM cartes_lieu WHERE id = ${id} FOR UPDATE`;
+        if (!verrou) throw new HttpError(404, "INTROUVABLE");
+        const a = await db.carteLieu.findUniqueOrThrow({ where: { id } });
+        if (a.remplaceeParId) throw new HttpError(409, "DEJA_REMPLACEE", "Cette carte a déjà été remplacée.");
+        if (a.lieuId == null) throw new HttpError(409, "EN_STOCK", "Une carte en stock n'a pas de client : pas besoin de la remplacer.");
+
+        const reglages = {
+          libelle: a.libelle,
+          lieuId: a.lieuId,
+          effet: a.effet,
+          zone: a.zone,
+          plafondJourCents: a.plafondJourCents,
+          plafondJourTirages: a.plafondJourTirages,
+          plafondJourUtilisations: a.plafondJourUtilisations,
+          // Même fin de validité : une carte déclarée perdue ne gagne pas de temps
+          expireLe: a.expireLe,
+          validiteDuree: a.validiteDuree,
+          validiteUnite: a.validiteUnite,
+          validiteDebutLe: a.validiteDebutLe,
+          validiteFinLe: a.validiteFinLe,
+          // Déjà payée (ou activée) : la nouvelle carte marche tout de suite
+          activationRequise: false,
+          valeurActivationCents: 0,
+          origineActivation: null,
+          activeeLe: null,
+          activeeParId: null,
+          soldeCents: a.soldeCents,
+          soldeOffertCents: a.soldeOffertCents,
+          notes: a.notes,
+        };
+
+        const existante = await db.carteLieu.findUnique({ where: numero ? { numero } : { uid: d.uid! }, include: { remplace: { select: { id: true } } } });
+        let nouvelle: { id: number; numero: number };
+        if (existante) {
+          if (existante.id === id) throw new HttpError(400, "MEME_CARTE", "Choisissez une autre carte que celle à remplacer.");
+          if (existante.lieuId != null || existante.desactiveLe || existante.soldeCents > 0 || existante.remplaceeParId || existante.remplace)
+            throw new HttpError(409, "NOUVELLE_INDISPONIBLE", `La carte ${formatNumero(existante.numero)} doit être en stock, active, sans solde et jamais utilisée pour un remplacement.`);
+          await db.$queryRaw`SELECT id FROM cartes_lieu WHERE id = ${existante.id} FOR UPDATE`;
+          nouvelle = await db.carteLieu.update({ where: { id: existante.id }, data: reglages, select: { id: true, numero: true } });
+        } else {
+          if (numero) throw new HttpError(404, "INTROUVABLE", `Aucune carte ne porte le numéro ${formatNumero(numero)}.`);
+          nouvelle = await db.carteLieu.create({ data: { ...reglages, uid: d.uid!, jeton: nouveauJeton(), creeParId: parDe(req) }, select: { id: true, numero: true } });
+        }
+
+        await db.carteLieu.update({
+          where: { id },
+          data: { soldeCents: 0, soldeOffertCents: 0, desactiveLe: a.desactiveLe ?? new Date(), remplaceeParId: nouvelle.id, motifRemplacement: d.motif },
+        });
+        if (a.effet === "DEBITE" && a.soldeCents > 0) {
+          await db.mouvementCarteLieu.create({
+            data: { carteId: id, montantCents: -a.soldeCents, soldeApresCents: 0, note: `Carte ${motif}, solde reporté sur ${formatNumero(nouvelle.numero)}`, parId: parDe(req) },
+          });
+          await db.mouvementCarteLieu.create({
+            data: { carteId: nouvelle.id, montantCents: a.soldeCents, soldeApresCents: a.soldeCents, origine: "REPORT", note: `Solde reporté de ${formatNumero(a.numero)} (carte ${motif})`, parId: parDe(req) },
+          });
+        }
+        await tracer(db, [id], "REMPLACEE", parDe(req), { numero: formatNumero(nouvelle.numero), motif: d.motif });
+        await tracer(db, [nouvelle.id], "REMPLACE", parDe(req), { numero: formatNumero(a.numero), motif: d.motif, lieuId: a.lieuId });
+        return { id: nouvelle.id, numero: formatNumero(nouvelle.numero), soldeCents: a.effet === "DEBITE" ? a.soldeCents : 0 };
+      });
+      res.json(r);
+    } catch (e) {
+      if (d.uid) await refusDoublon(e, d.uid);
+      throw e;
+    }
   })
 );
 
