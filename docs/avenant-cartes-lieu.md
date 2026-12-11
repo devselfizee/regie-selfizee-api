@@ -125,3 +125,21 @@ sa raison et son heure, visibles sur la fiche de la carte.
   de tirages). Chaque utilisation acceptée décompte `nb` tirages ; si le forfait ne couvre pas toute la commande, la
   borne reçoit `SOLDE_INSUFFISANT` (contrat inchangé) et l'invité paie autrement. Une annulation rend les tirages. Sans
   forfait, la carte reste une carte du personnel (mode E), limitée par ses plafonds.
+
+## 5. Recharge en ligne par l'invité (mode C)
+
+Page de la carte (QR code au dos) : packs définis par Selfizee (onglet « Recharge en ligne » de la page Cartes du lieu),
+paiement Stripe Checkout, carte créditée à la confirmation signée de Stripe (jamais au retour du navigateur), une seule
+fois. Le prix payé est un crédit « Vendu » (CA) ; le bonus du pack, un crédit « Offert » (sans commission). Proposée pour
+une carte active qui débite un solde. Un paiement confirmé pour une carte remplacée depuis va à la nouvelle carte.
+
+**Désactivée tant que Stripe n'est pas configuré** : sans `STRIPE_SECRET_KEY` et `STRIPE_WEBHOOK_SECRET`, ni la page de
+l'invité ni la Régie ne montrent la recharge. Mise en route (DEV d'abord, avec une clé de test `sk_test_…`) :
+
+1. Coolify, ressource API : `STRIPE_SECRET_KEY` ; `CARTES_PAGE_URL` si la page des cartes n'est pas sur `APP_URL`.
+2. Stripe, Développeurs → Webhooks → Ajouter : adresse `<API>/webhooks/v1/stripe`, événements
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`.
+3. Coolify : `STRIPE_WEBHOOK_SECRET` = secret de signature du webhook (`whsec_…`), puis redéployer.
+4. Essai : carte de test Stripe 4242 4242 4242 4242 ; la fiche de la carte montre la recharge « Payée » et le crédit.
+
+Reste à faire (§ 5) : factures pour les professionnels, montant libre avec barème dégressif, packs par lot.

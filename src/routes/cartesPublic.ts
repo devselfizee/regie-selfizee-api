@@ -3,12 +3,14 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import { Limiteur } from "../lib/limiteur.js";
+import { creerSessionCheckout, stripeActif, stripeEnTest } from "../lib/stripe.js";
+import { economie, packsActifs, photosPour, prixPhotoDuLieu } from "../cartes/rechargeEnLigne.js";
 import { finValidite, formatNumero, groupeDuLieu, HEURE_BASCULE_NUIT, jetonValide, nuitExploitation, type UniteValidite } from "../cartes/cartesLieu.js";
 
 // Page de l'invité (avenant « gestion des cartes » du 07/12/2026, § 5) : ouverte en scannant le QR code imprimé au dos
 // de la carte, sans compte. Montée sous /public/v1/cartes. Ne montre jamais l'UID ; une carte en stock est inconnue ;
-// une carte désactivée ou expirée a un message, sans dire pourquoi. Pas de paiement en ligne pour l'instant (mode C à
-// venir : prestataire non choisi).
+// une carte désactivée ou expirée a un message, sans dire pourquoi. Recharge en ligne (mode C) par Stripe Checkout, pour
+// une carte active qui débite un solde, seulement si Stripe est configuré (sinon elle n'apparaît pas).
 export const cartesPublicRouter = Router();
 
 const MINUTE = 60_000;
@@ -18,6 +20,7 @@ const echecs = new Limiteur(10, 10 * MINUTE);
 const consultations = new Limiteur(120, 10 * MINUTE);
 const messagesParIp = new Limiteur(5, 60 * MINUTE);
 const messagesParCarte = new Limiteur(3, 60 * MINUTE);
+const rechargesParIp = new Limiteur(10, 10 * MINUTE);
 const TROP = "Trop d'essais. Réessaie dans quelques minutes.";
 const INTROUVABLE = "On ne trouve pas cette carte. Scanne à nouveau le QR code au dos.";
 
@@ -87,6 +90,7 @@ cartesPublicRouter.get(
       .slice(0, 50);
     const fin = finValidite(c);
     const groupe = c.zone === "GROUPE" ? await groupeDuLieu(c.lieuId!) : null;
+    const recharge = c.effet === "DEBITE" && stripeActif() ? await offreRecharge(c.lieuId!) : null;
     res.json({
       ...base,
       effet: c.effet,
@@ -101,7 +105,62 @@ cartesPublicRouter.get(
       // Mode F : photos restantes du forfait
       offert: c.effet === "OFFERT" ? { plafondNuit: c.plafondJourTirages, resteCeSoir: nuit ? Math.max(0, c.plafondJourTirages! - Number(nuit[0]?.tirages ?? 0)) : null, forfaitRestant: c.tiragesRestants } : null,
       passages,
+      // Mode C : packs proposés et prix d'une photo dans le lieu de la carte ; absent sans Stripe ou pour une carte de
+      // tirages offerts. test : clé Stripe de test, la page le dit.
+      recharge,
     });
+  })
+);
+
+async function offreRecharge(lieuId: number) {
+  const [packs, prixPhotoCents] = await Promise.all([packsActifs(), prixPhotoDuLieu(lieuId)]);
+  if (!packs.length) return null;
+  return {
+    prixPhotoCents,
+    test: stripeEnTest(),
+    packs: packs.map((p) => ({ ...p, photos: photosPour(p.creditCents, prixPhotoCents), economie: economie(p) })),
+  };
+}
+
+export const corpsRecharge = z.object({ packId: z.number().int().positive(), email: z.email().max(200).optional().or(z.literal("")) });
+
+/** Adresse de la page de la carte pour le retour de Stripe : CARTES_PAGE_URL, sinon APP_URL */
+const urlPage = (jeton: string) => `${(process.env.CARTES_PAGE_URL ?? process.env.APP_URL ?? "").replace(/\/+$/, "")}/c/${jeton}`;
+
+// POST /public/v1/cartes/:jeton/recharge { packId, email? } — ouvre le paiement Stripe Checkout d'un pack ; la carte est
+// créditée à la confirmation de Stripe (webhook), jamais au retour du navigateur. Rend l'adresse de la page de paiement.
+cartesPublicRouter.post(
+  "/:jeton/recharge",
+  asynchrone(async (req, res) => {
+    if (!stripeActif()) throw new HttpError(404, "RECHARGE_INDISPONIBLE", "La recharge en ligne n'est pas disponible.");
+    const ip = req.ip ?? "?";
+    if (!rechargesParIp.essayer(ip)) throw new HttpError(429, "TROP_D_ESSAIS", TROP);
+    const jeton = String(req.params.jeton);
+    const c = await carteDuJeton(jeton, ip);
+    const d = corpsRecharge.parse(req.body);
+    if (c.effet !== "DEBITE" || etatInvite(c) !== "active") throw new HttpError(409, "RECHARGE_IMPOSSIBLE", "Cette carte ne peut pas être rechargée.");
+    const pack = await prisma.packRecharge.findFirst({ where: { id: d.packId, actif: true } });
+    if (!pack) throw new HttpError(404, "PACK_INCONNU", "Ce pack n'est plus proposé : recharge la page.");
+    const r = await prisma.rechargeCarteLieu.create({
+      data: { carteId: c.id, packId: pack.id, prixCents: pack.prixCents, creditCents: pack.creditCents, email: d.email ? d.email.trim().toLowerCase() : null },
+    });
+    try {
+      const session = await creerSessionCheckout({
+        montantCents: pack.prixCents,
+        libelle: `Crédit photo Selfizee — carte ${formatNumero(c.numero)}`,
+        urlSucces: `${urlPage(jeton)}?paiement=ok`,
+        urlAnnulation: `${urlPage(jeton)}?paiement=annule`,
+        email: r.email,
+        metadata: { recharge_id: String(r.id), carte: formatNumero(c.numero) },
+        cleIdempotence: `recharge-${r.id}`,
+      });
+      await prisma.rechargeCarteLieu.update({ where: { id: r.id }, data: { stripeSessionId: session.id } });
+      res.status(201).json({ url: session.url });
+    } catch (e) {
+      await prisma.rechargeCarteLieu.update({ where: { id: r.id }, data: { statut: "EXPIREE" } });
+      console.error(`[recharge] session Stripe impossible pour la recharge ${r.id} :`, (e as Error).message);
+      throw new HttpError(502, "PAIEMENT_INDISPONIBLE", "Le paiement en ligne ne répond pas. Réessaie dans un instant.");
+    }
   })
 );
 

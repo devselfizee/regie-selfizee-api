@@ -2091,6 +2091,7 @@ model CarteLieu {
   utilisations UtilisationCarteLieu[]
   mouvements   MouvementCarteLieu[]
   messages     MessageCarteLieu[]
+  recharges    RechargeCarteLieu[]
 
   @@index([lieuId])
   @@index([lotId])
@@ -2119,6 +2120,53 @@ model MessageCarteLieu {
   @@index([carteId])
   @@index([traiteLe])
   @@map("messages_carte_lieu")
+}
+
+// Mode C, recharge en ligne par l'invité (avenant « gestion des cartes », § 5) : packs proposés sur la page de la carte,
+// réglés par Selfizee. L'invité paie prixCents et reçoit creditCents sur sa carte ; l'écart est un bonus, crédit offert
+// (sans commission, § 4 bis). Un pack retiré (actif = false) n'est plus proposé mais reste lié aux recharges passées.
+model PackRecharge {
+  id          Int      @id @default(autoincrement())
+  libelle     String?  @db.VarChar(60)
+  prixCents   Int      @map("prix_cents")
+  creditCents Int      @map("credit_cents")
+  populaire   Boolean  @default(false)
+  ordre       Int      @default(0)
+  actif       Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  recharges RechargeCarteLieu[]
+
+  @@map("packs_recharge")
+}
+
+enum StatutRecharge {
+  EN_ATTENTE
+  PAYEE
+  EXPIREE
+}
+
+// Une recharge en ligne : session de paiement Stripe Checkout ouverte depuis la page de la carte. Créditée une seule fois,
+// à la confirmation signée de Stripe (webhook) ; prix et crédit recopiés du pack au moment du choix.
+model RechargeCarteLieu {
+  id              Int            @id @default(autoincrement())
+  carteId         Int            @map("carte_id")
+  packId          Int?           @map("pack_id")
+  prixCents       Int            @map("prix_cents")
+  creditCents     Int            @map("credit_cents")
+  statut          StatutRecharge @default(EN_ATTENTE)
+  stripeSessionId String?        @unique @map("stripe_session_id") @db.VarChar(255)
+  stripePaiement  String?        @map("stripe_paiement") @db.VarChar(255)
+  email           String?        @db.VarChar(200)
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  payeeLe         DateTime?      @map("payee_le") @db.Timestamptz(3)
+
+  carte CarteLieu     @relation(fields: [carteId], references: [id], onDelete: Restrict)
+  pack  PackRecharge? @relation(fields: [packId], references: [id], onDelete: SetNull)
+
+  @@index([carteId, createdAt])
+  @@map("recharges_carte_lieu")
 }
 
 // Unité de la validité relative d'une carte : nuits d'exploitation (1 = la soirée) ou mois

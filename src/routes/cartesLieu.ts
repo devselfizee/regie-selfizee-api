@@ -5,6 +5,7 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requireAnyPerm, requirePerm } from "../middleware/permissions.js";
+import { stripeActif, stripeEnTest } from "../lib/stripe.js";
 import { finValidite, finValiditeRelative, estOffert, groupeDuLieu, partOffert, formatNumero, HEURE_BASCULE_NUIT, lireCsvCartes, lireReferenceCarte, lireNumero, normaliserUid, nouveauJeton, nuitExploitation } from "../cartes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare, avenant du 23/11/2026, docs/avenant-cartes-lieu.md) : enregistrement des cartes,
@@ -296,7 +297,7 @@ const tracer = (db: Db, carteIds: number[], action: string, parId: number | null
  * pas encore commencée, au lieu, et un premier crédit reçu (ou carte de tirages offerts, qui n'en a pas). Une carte
  * créditée en stock commence donc à son arrivée au lieu. Appelé après un crédit, une entrée et une arrivée au lieu.
  */
-async function demarrerValidite(db: Db, ids: number[], maintenant = new Date()) {
+export async function demarrerValidite(db: Db, ids: number[], maintenant = new Date()) {
   if (!ids.length) return;
   const cartes = await db.carteLieu.findMany({
     where: {
@@ -533,6 +534,51 @@ cartesLieuRouter.patch(
   asynchrone(async (req, res) => {
     const l = await lotOu404(z.coerce.number().int().parse(req.params.id));
     res.json(vueLot(await prisma.lotCartesLieu.update({ where: { id: l.id }, data: donneesLot(corpsLot.parse(req.body)) })));
+  })
+);
+
+// ——— Packs de la recharge en ligne (mode C, avenant « gestion des cartes », § 5 et § 9 : montants définis par nous) ———
+
+export const corpsPack = z
+  .object({
+    libelle: z.string().trim().max(60).nullable().optional(),
+    prixCents: z.number().int().min(100).max(100_000),
+    creditCents: z.number().int().min(100).max(200_000),
+    populaire: z.boolean().default(false),
+    ordre: z.number().int().min(0).max(1000).default(0),
+    actif: z.boolean().default(true),
+  })
+  .refine((p) => p.creditCents >= p.prixCents, { message: "Le crédit donné ne peut pas être inférieur au prix payé.", path: ["creditCents"] });
+
+// GET /api/cartes-lieu/packs — tous les packs (retirés compris) et l'état de Stripe (sans variables : recharge invisible)
+cartesLieuRouter.get(
+  "/packs",
+  asynchrone(async (_req, res) => {
+    const packs = await prisma.packRecharge.findMany({ orderBy: [{ actif: "desc" }, { ordre: "asc" }, { prixCents: "asc" }] });
+    res.json({ stripeActif: stripeActif(), test: stripeEnTest(), packs });
+  })
+);
+
+// POST /api/cartes-lieu/packs
+cartesLieuRouter.post(
+  "/packs",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone(async (req, res) => {
+    const d = corpsPack.parse(req.body);
+    res.status(201).json(await prisma.packRecharge.create({ data: { ...d, libelle: d.libelle || null } }));
+  })
+);
+
+// PATCH /api/cartes-lieu/packs/:id — un pack ne se supprime pas (il reste lié aux recharges passées) : il se retire (actif)
+cartesLieuRouter.patch(
+  "/packs/:id",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone(async (req, res) => {
+    const id = z.coerce.number().int().parse(req.params.id);
+    const d = corpsPack.parse(req.body);
+    const r = await prisma.packRecharge.updateMany({ where: { id }, data: { ...d, libelle: d.libelle || null } });
+    if (!r.count) throw new HttpError(404, "INTROUVABLE");
+    res.json({ ok: true });
   })
 );
 
@@ -926,7 +972,7 @@ cartesLieuRouter.get(
       },
     });
     if (!c) throw new HttpError(404, "INTROUVABLE");
-    const [utilisations, mouvements, jour, gestes, messages] = await Promise.all([
+    const [utilisations, mouvements, jour, gestes, messages, recharges] = await Promise.all([
       prisma.utilisationCarteLieu.findMany({
         where: { carteId: id },
         orderBy: { horodatage: "desc" },
@@ -948,6 +994,10 @@ cartesLieuRouter.get(
       lieuxClient(req.utilisateur)
         ? Promise.resolve([])
         : prisma.messageCarteLieu.findMany({ where: { carteId: id }, orderBy: { createdAt: "desc" }, take: 50, include: { traitePar: { select: { prenom: true, nom: true } } } }),
+      // Recharges en ligne (mode C), réservées à Selfizee : paiement Stripe, statut
+      lieuxClient(req.utilisateur)
+        ? Promise.resolve([])
+        : prisma.rechargeCarteLieu.findMany({ where: { carteId: id }, orderBy: { createdAt: "desc" }, take: 50 }),
     ]);
     // Lieux cités par l'historique
     const lieuxCites = [...new Set(gestes.flatMap((g) => { const l = (g.apres as { lieuId?: number } | null)?.lieuId; return l ? [l] : []; }))];
@@ -972,6 +1022,7 @@ cartesLieuRouter.get(
       motifRemplacement: c.motifRemplacement,
       remplace: c.remplace ? { id: c.remplace.id, numero: formatNumero(c.remplace.numero), motif: c.remplace.motifRemplacement } : null,
       messages,
+      recharges: recharges.map((r) => ({ id: r.id, le: r.createdAt, prixCents: r.prixCents, creditCents: r.creditCents, statut: r.statut, payeeLe: r.payeeLe, paiement: r.stripePaiement, email: r.email })),
       historique: gestes.map((g) => {
         const a = (g.apres ?? {}) as { lieuId?: number | null; soldeRetireCents?: number; valeurCents?: number; numero?: string; motif?: string };
         return {
