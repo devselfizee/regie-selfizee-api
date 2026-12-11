@@ -10,14 +10,16 @@ import { filtresAutorises } from "./stats.js";
 export const analysePaiementsRouter = Router();
 
 const borne = z.coerce.number().int().positive().optional();
+/** Code d'un type de module de paiement du référentiel (HEXAPAY, INGENICO_SELF_2000…) */
+const typeModule = z.string().regex(/^[A-Z0-9_]{2,40}$/).optional();
 
-// GET /api/stats/paiements-analyse?du=&au=&borneId=&<filtres>
+// GET /api/stats/paiements-analyse?du=&au=&borneId=&typeModule=&<filtres>
 analysePaiementsRouter.get(
   "/",
   asynchrone<UtilisateurRequest>(async (req, res) => {
     // Filtres restreints au périmètre de l'utilisateur (ses lieux pour un commercial)
     const f = filtresAutorises(req);
-    const borneId = borne.parse(req.query.borneId);
-    res.json({ periode: { du: ymd(f.du), au: ymd(f.au) }, ...(await analysePaiements(f, borneId)) });
+    const restriction = { borneId: borne.parse(req.query.borneId), typeModule: typeModule.parse(req.query.typeModule || undefined) };
+    res.json({ periode: { du: ymd(f.du), au: ymd(f.au) }, ...(await analysePaiements(f, restriction)) });
   })
 );

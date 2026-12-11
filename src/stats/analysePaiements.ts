@@ -36,6 +36,8 @@ interface LigneSeance {
   paiement_statut: string | null;
   paiement_montant_cents: number | null;
   passages: Passage[] | null;
+  module_code: string | null;
+  module_libelle: string | null;
 }
 
 type Branche = "annule_vite" | "annule_attente" | "annule_inconnu" | "accepte" | "refus_banque" | "refus_terminal" | "muet" | "sans_vente";
@@ -45,6 +47,8 @@ interface Seance {
   borneId: number;
   identifiant: string;
   lieu: { id: number; enseigne: string };
+  /** Type de module de paiement (HEXAPAY, INGENICO_SELF_2000…) : voir lireSeances */
+  module: { code: string; libelle: string } | null;
   heure: number;
   branche: Branche;
   paye: boolean;
@@ -88,12 +92,16 @@ function centile(valeurs: number[], p: number): number | null {
 
 const arrondi = (s: number | null) => (s === null ? null : Math.round(s * 10) / 10);
 
-/** Séances de la période qui ont demandé un paiement, avec leurs passages au terminal */
+/**
+ * Séances de la période qui ont demandé un paiement, avec leurs passages au terminal et leur type de module de paiement
+ * (Hexapay, module en direct…) : celui de leurs passages ; pour une demande sans passage reçu, celui de la vente la plus
+ * proche de la même borne (d'abord avant, sinon après).
+ */
 async function lireSeances(f: Filtres): Promise<LigneSeance[]> {
   const c = [Prisma.sql`p.jour_local BETWEEN ${ymd(f.du)}::date AND ${ymd(f.au)}::date`, ...conditionsLieu(f)];
   if (f.gammeId?.length) c.push(Prisma.sql`b.gamme_id IN (${Prisma.join(f.gammeId)})`);
   return prisma.$queryRaw<LigneSeance[]>`
-    SELECT p.borne_id, b.identifiant, l.id lieu_id, l.enseigne, p.heure_locale,
+    SELECT p.borne_id, b.identifiant, l.id lieu_id, l.enseigne, p.heure_locale, tm.code module_code, tm.libelle module_libelle,
            (p.etapes ->> 'paiement')::timestamptz affichee,
            (p.etapes ->> 'paiement_demande')::timestamptz demande,
            (p.etapes ->> 'impression')::timestamptz impression,
@@ -104,13 +112,26 @@ async function lireSeances(f: Filtres): Promise<LigneSeance[]> {
       -- La fenêtre d'horodatage ne sert qu'à profiter de l'index (borne, horodatage).
       SELECT json_agg(json_build_object('statut', a.statut, 'motif', a.motif, 'encaissement', a.encaissement,
                                         'montant', a.montant_ttc_cents, 'h', a.horodatage, 'test', a.test)
-                      ORDER BY a.horodatage, a.id) passages
+                      ORDER BY a.horodatage, a.id) passages,
+             max(a.type_module_id) type_module_id
       FROM transactions a
       WHERE a.borne_id = p.borne_id
         AND a.horodatage BETWEEN p.debut - interval '1 hour' AND p.fin + interval '6 hours'
         AND regexp_replace(a.transaction_id_module, '-[0-9]+$', '') = p.parcours_id
         AND a.statut <> 'REMBOURSEE' AND a.produit_code <> 'TIRAGE_EXTRA' AND a.moyen_paiement <> 'AUCUN'
     ) v ON TRUE
+    -- Demande sans passage reçu : module de la borne, d'après sa vente la plus proche (index borne, horodatage)
+    LEFT JOIN LATERAL (
+      SELECT a.type_module_id FROM transactions a
+      WHERE v.type_module_id IS NULL AND a.borne_id = p.borne_id AND a.horodatage <= p.fin
+      ORDER BY a.horodatage DESC LIMIT 1
+    ) avant ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT a.type_module_id FROM transactions a
+      WHERE v.type_module_id IS NULL AND avant.type_module_id IS NULL AND a.borne_id = p.borne_id AND a.horodatage > p.fin
+      ORDER BY a.horodatage LIMIT 1
+    ) apres ON TRUE
+    LEFT JOIN types_module_paiement tm ON tm.id = COALESCE(v.type_module_id, avant.type_module_id, apres.type_module_id)
     WHERE ${et(c)} AND ((p.etapes ->> 'paiement_demande') IS NOT NULL OR p.paiement_demandes IS NOT NULL)`;
 }
 
@@ -138,6 +159,7 @@ function seance(r: LigneSeance): Seance | null {
     borneId: r.borne_id,
     identifiant: r.identifiant,
     lieu: { id: r.lieu_id, enseigne: r.enseigne },
+    module: r.module_code ? { code: r.module_code, libelle: r.module_libelle ?? r.module_code } : null,
     heure: r.heure_locale,
     branche,
     paye,
@@ -197,18 +219,26 @@ function groupeHoraire(s: Seance[]) {
   };
 }
 
-export async function analysePaiements(f: Filtres, borneId?: number) {
+/** Restriction de l'analyse : une borne, un type de module de paiement (code du référentiel) */
+export interface RestrictionPaiements {
+  borneId?: number;
+  typeModule?: string;
+}
+
+export async function analysePaiements(f: Filtres, { borneId, typeModule }: RestrictionPaiements = {}) {
   const { precedente } = periodesComparaison(f);
   const [lignes, lignesAvant] = await Promise.all([lireSeances(f), lireSeances({ ...f, ...precedente })]);
   const toutes = lignes.map(seance).filter((x): x is Seance => x !== null);
-  // Bornes de la période (pour le filtre), avant de restreindre à l'une d'elles
+  // Bornes et types de module de la période (pour les filtres), avant de restreindre
   const bornes = [...new Map(toutes.map((x) => [x.borneId, x.identifiant])).entries()]
     .map(([id, identifiant]) => ({ id, identifiant }))
     .sort((a, b) => a.identifiant.localeCompare(b.identifiant));
-  const s = borneId ? toutes.filter((x) => x.borneId === borneId) : toutes;
-  const avant = lignesAvant
-    .map(seance)
-    .filter((x): x is Seance => x !== null && (!borneId || x.borneId === borneId));
+  const modules = [...new Map(toutes.filter((x) => x.module).map((x) => [x.module!.code, x.module!])).values()].sort((a, b) =>
+    a.libelle.localeCompare(b.libelle, "fr")
+  );
+  const garder = (x: Seance) => (!borneId || x.borneId === borneId) && (!typeModule || x.module?.code === typeModule);
+  const s = toutes.filter(garder);
+  const avant = lignesAvant.map(seance).filter((x): x is Seance => x !== null && garder(x));
 
   const payes = s.filter((x) => x.paye);
   const branche = (b: Branche) => s.filter((x) => x.branche === b);
@@ -242,6 +272,7 @@ export async function analysePaiements(f: Filtres, borneId?: number) {
   return {
     seuils: { attenteS: SEUIL_ATTENTE_S, lentS: SEUIL_LENT_S },
     bornes,
+    modules,
     ...cles(s),
     precedente: cles(avant),
     offerts: somme(offerts),
