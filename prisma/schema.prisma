@@ -2010,10 +2010,19 @@ enum ZoneCarte {
   RESEAU
 }
 
+// REPORT : solde reporté d'une carte remplacée (perdue, volée, abîmée) ; déjà compté à sa vente, hors CA
 enum OrigineCreditCarte {
   VENDU
   OFFERT
   TEST
+  REPORT
+}
+
+// Motif du remplacement d'une carte
+enum MotifRemplacementCarte {
+  PERDUE
+  VOLEE
+  ABIMEE
 }
 
 model CarteLieu {
@@ -2036,6 +2045,9 @@ model CarteLieu {
   // Part du solde venue d'un crédit offert ou de test (avenant « gestion des cartes », § 4 bis : pas de commission sur
   // le crédit offert). Toujours entre 0 et soldeCents ; consommée après le crédit payé (partOffert).
   soldeOffertCents        Int                 @default(0) @map("solde_offert_cents")
+  // Mode F, forfait de tirages (carte OFFERT) : tirages restants, décomptés à chaque utilisation ; à 0, la borne reçoit
+  // SOLDE_INSUFFISANT. Vide : pas de forfait (carte du personnel, mode E, limitée seulement par ses plafonds).
+  tiragesRestants         Int?                @map("tirages_restants")
   // Zone de validité (§ 4 bis) : bornes du lieu d'origine (lieuId), des lieux de la même entreprise, ou de tout le réseau
   zone                    ZoneCarte           @default(LIEU)
   // Plafonds par nuit d'exploitation (12 h à 12 h, heure de Paris), facultatifs : en euros pour DEBITE, en tirages
@@ -2061,11 +2073,17 @@ model CarteLieu {
   activeeLe               DateTime?           @map("activee_le") @db.Timestamptz(3)
   activeeParId            Int?                @map("activee_par_id")
   desactiveLe             DateTime?           @map("desactive_le") @db.Timestamptz(3)
+  // Remplacement (carte perdue, volée, abîmée) : la carte est désactivée, son solde et ses réglages passent à la
+  // nouvelle carte. Une annulation de borne qui arrive ensuite est rendue à la carte qui la remplace.
+  remplaceeParId          Int?                    @unique @map("remplacee_par_id")
+  motifRemplacement       MotifRemplacementCarte? @map("motif_remplacement")
   notes                   String?
   creeParId               Int?                @map("cree_par_id")
   createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt               DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  remplaceePar CarteLieu?             @relation("RemplacementCarte", fields: [remplaceeParId], references: [id], onDelete: SetNull)
+  remplace     CarteLieu?             @relation("RemplacementCarte")
   lieu         Lieu?                  @relation(fields: [lieuId], references: [id], onDelete: Restrict)
   lot          LotCartesLieu?         @relation(fields: [lotId], references: [id], onDelete: SetNull)
   creePar      User?                  @relation("CarteLieuCreePar", fields: [creeParId], references: [id], onDelete: SetNull)
@@ -2073,6 +2091,7 @@ model CarteLieu {
   utilisations UtilisationCarteLieu[]
   mouvements   MouvementCarteLieu[]
   messages     MessageCarteLieu[]
+  recharges    RechargeCarteLieu[]
 
   @@index([lieuId])
   @@index([lotId])
@@ -2103,6 +2122,53 @@ model MessageCarteLieu {
   @@map("messages_carte_lieu")
 }
 
+// Mode C, recharge en ligne par l'invité (avenant « gestion des cartes », § 5) : packs proposés sur la page de la carte,
+// réglés par Selfizee. L'invité paie prixCents et reçoit creditCents sur sa carte ; l'écart est un bonus, crédit offert
+// (sans commission, § 4 bis). Un pack retiré (actif = false) n'est plus proposé mais reste lié aux recharges passées.
+model PackRecharge {
+  id          Int      @id @default(autoincrement())
+  libelle     String?  @db.VarChar(60)
+  prixCents   Int      @map("prix_cents")
+  creditCents Int      @map("credit_cents")
+  populaire   Boolean  @default(false)
+  ordre       Int      @default(0)
+  actif       Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  recharges RechargeCarteLieu[]
+
+  @@map("packs_recharge")
+}
+
+enum StatutRecharge {
+  EN_ATTENTE
+  PAYEE
+  EXPIREE
+}
+
+// Une recharge en ligne : session de paiement Stripe Checkout ouverte depuis la page de la carte. Créditée une seule fois,
+// à la confirmation signée de Stripe (webhook) ; prix et crédit recopiés du pack au moment du choix.
+model RechargeCarteLieu {
+  id              Int            @id @default(autoincrement())
+  carteId         Int            @map("carte_id")
+  packId          Int?           @map("pack_id")
+  prixCents       Int            @map("prix_cents")
+  creditCents     Int            @map("credit_cents")
+  statut          StatutRecharge @default(EN_ATTENTE)
+  stripeSessionId String?        @unique @map("stripe_session_id") @db.VarChar(255)
+  stripePaiement  String?        @map("stripe_paiement") @db.VarChar(255)
+  email           String?        @db.VarChar(200)
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  payeeLe         DateTime?      @map("payee_le") @db.Timestamptz(3)
+
+  carte CarteLieu     @relation(fields: [carteId], references: [id], onDelete: Restrict)
+  pack  PackRecharge? @relation(fields: [packId], references: [id], onDelete: SetNull)
+
+  @@index([carteId, createdAt])
+  @@map("recharges_carte_lieu")
+}
+
 // Unité de la validité relative d'une carte : nuits d'exploitation (1 = la soirée) ou mois
 enum UniteValiditeCarte {
   NUITS
@@ -2115,7 +2181,11 @@ model LotCartesLieu {
   effet                   EffetCarteLieu
   // Solde de départ de chaque carte (DEBITE) et son origine, obligatoire quand il n'est pas nul
   soldeInitialCents       Int                 @default(0) @map("solde_initial_cents")
+  // Solde de départ (DEBITE) ou forfait de départ (OFFERT) : son origine, obligatoire quand il n'est pas nul
   origineSolde            OrigineCreditCarte? @map("origine_solde")
+  // Mode F : tirages du forfait de chaque carte (OFFERT) et prix d'un forfait vendu (CA, origine VENDU)
+  tiragesForfait          Int?                @map("tirages_forfait")
+  prixForfaitCents        Int?                @map("prix_forfait_cents")
   plafondJourCents        Int?                @map("plafond_jour_cents")
   plafondJourTirages      Int?                @map("plafond_jour_tirages")
   plafondJourUtilisations Int?                @map("plafond_jour_utilisations")
@@ -2154,6 +2224,8 @@ model UtilisationCarteLieu {
   montantDebiteCents Int             @default(0) @map("montant_debite_cents")
   // Part du débit prise sur le crédit offert de la carte (§ 4 bis)
   montantOffertCents Int             @default(0) @map("montant_offert_cents")
+  // Mode F : tirages décomptés du forfait de la carte (rendus à l'annulation)
+  tiragesForfait     Int             @default(0) @map("tirages_forfait")
   soldeApresCents    Int?            @map("solde_apres_cents")
   // Refus : INCONNUE, DESACTIVEE, EXPIREE, LIEU, PLAFOND, SOLDE_INSUFFISANT, ANNULEE
   raison             String?         @db.VarChar(32)
@@ -2179,6 +2251,10 @@ model MouvementCarteLieu {
   // Signé : positif = crédit, négatif = retrait
   montantCents    Int                 @map("montant_cents")
   soldeApresCents Int                 @map("solde_apres_cents")
+  // Mode F : tirages ajoutés (positif) ou retirés (négatif) au forfait, et forfait après ; montantCents est alors le prix
+  // payé pour ces tirages (CA si VENDU, 0 sinon), le solde en euros ne bouge pas
+  tirages         Int?
+  tiragesApres    Int?                @map("tirages_apres")
   origine         OrigineCreditCarte?
   note            String?
   parId           Int?                @map("par_id")

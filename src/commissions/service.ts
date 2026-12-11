@@ -28,6 +28,14 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const aujourdhui = () => jourEtHeureLocaux(new Date()).jour;
 const veille = (d: Date) => new Date(d.getTime() - 86_400_000);
 
+/** Ventes payées avec du crédit offert d'une carte du lieu (bonus, promotion, test) : hors commission (avenant « gestion
+ * des cartes », § 4 bis). Part de chaque vente prise sur ce crédit, en TTC et en HT au taux de la vente. */
+export interface CreditOffertPeriode {
+  nb: number;
+  ttcCents: number;
+  htCents: number;
+}
+
 export interface PrivatisationsPeriode {
   nb: number;
   ttcCents: number;
@@ -43,8 +51,8 @@ export async function ventesDuLieu(
   lieuId: number,
   du: Date,
   au: Date
-): Promise<VentesPeriode & { nbVentes: number; privatisations: PrivatisationsPeriode }> {
-  const [[r], [pv]] = await Promise.all([
+): Promise<VentesPeriode & { nbVentes: number; privatisations: PrivatisationsPeriode; creditOffert: CreditOffertPeriode }> {
+  const [[r], [pv], [co]] = await Promise.all([
     prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT coalesce(sum(ca_ttc_cents), 0)::float8 ca_ttc, coalesce(sum(ca_ht_cents), 0)::float8 ca_ht,
              coalesce(sum(rembourse_ttc_cents), 0)::float8 remb_ttc, coalesce(sum(rembourse_ht_cents), 0)::float8 remb_ht,
@@ -53,15 +61,30 @@ export async function ventesDuLieu(
     prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT count(*)::float8 nb, coalesce(sum(montant_ttc_cents), 0)::float8 ttc, coalesce(sum(montant_ht_cents), 0)::float8 ht
       FROM privatisations WHERE lieu_id = ${lieuId} AND debut BETWEEN ${ymd(du)}::date AND ${ymd(au)}::date`,
+    // Ventes acceptées de la borne reliées à une utilisation de carte (carte_utilisation_id) : même jour et même lieu
+    // que les agrégats, donc la part retirée est bien comprise dans le CA lu plus haut
+    prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT count(*)::float8 nb, coalesce(sum(o.ttc), 0)::float8 ttc,
+             coalesce(sum(CASE WHEN o.vente_ttc > 0 THEN round(o.ttc * o.vente_ht::numeric / o.vente_ttc) ELSE 0 END), 0)::float8 ht
+      FROM (
+        SELECT LEAST(u.montant_offert_cents, t.montant_ttc_cents) ttc, t.montant_ttc_cents vente_ttc, t.montant_ht_cents vente_ht
+        FROM transactions t
+        JOIN utilisations_carte_lieu u ON u.borne_id = t.borne_id AND u.utilisation_id = t.carte_utilisation_id
+        WHERE t.lieu_id = ${lieuId} AND t.jour_local BETWEEN ${ymd(du)}::date AND ${ymd(au)}::date AND t.statut = 'ACCEPTEE'
+          AND t.carte_utilisation_id IS NOT NULL AND u.accepte AND u.annulee_le IS NULL AND u.montant_offert_cents > 0
+      ) o`,
   ]);
+  const creditOffert = { nb: Number(co.nb), ttcCents: Number(co.ttc), htCents: Number(co.ht) };
   const privatisations = { nb: Number(pv.nb), ttcCents: Number(pv.ttc), htCents: Number(pv.ht) };
   return {
-    caTtcCents: Number(r.ca_ttc) + privatisations.ttcCents,
-    caHtCents: Number(r.ca_ht) + privatisations.htCents,
+    // Base des commissions : ventes d'impression, moins la part payée avec du crédit offert de carte, plus privatisations
+    caTtcCents: Number(r.ca_ttc) - creditOffert.ttcCents + privatisations.ttcCents,
+    caHtCents: Number(r.ca_ht) - creditOffert.htCents + privatisations.htCents,
     rembourseTtcCents: Number(r.remb_ttc),
     rembourseHtCents: Number(r.remb_ht),
     nbVentes: Number(r.nb),
     privatisations,
+    creditOffert,
   };
 }
 
@@ -81,6 +104,13 @@ export async function calculer(c: ContratAvecPaliers, p: Periode) {
     const pv = ventes.privatisations;
     resultat.lignes.unshift({
       libelle: `CA de la période dont ${pv.nb} privatisation${pv.nb > 1 ? "s" : ""} : ${euros(regle.base === "HT" ? pv.htCents : pv.ttcCents)} ${regle.base === "HT" ? "HT" : "TTC"}`,
+      montantCents: 0,
+    });
+  }
+  if (ventes.creditOffert.nb) {
+    const co = ventes.creditOffert;
+    resultat.lignes.unshift({
+      libelle: `Hors commission : ${euros(regle.base === "HT" ? co.htCents : co.ttcCents)} ${regle.base === "HT" ? "HT" : "TTC"} payés avec du crédit offert de carte (${co.nb} vente${co.nb > 1 ? "s" : ""})`,
       montantCents: 0,
     });
   }
@@ -144,6 +174,7 @@ export async function calculerReversements(options: { lieuId?: number; jusquA?: 
           versionContrat: c.version,
           nbVentes: ventes.nbVentes,
           privatisations: ventes.privatisations,
+          creditOffert: ventes.creditOffert,
           cumulAvantCents: resultat.cumulAvantCents,
           minimumApplique: resultat.minimumApplique,
           lignes: resultat.lignes,

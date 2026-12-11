@@ -159,6 +159,8 @@ export const montantMaxCommande = (grilles: Pick<Grille, "paliers" | "plusUnCent
 export const finUid = (uid: string) => `…${uid.slice(-4)}`;
 
 type CarteDecision = Pick<CarteLieu, "lieuId" | "zone" | "effet" | "soldeCents" | "soldeOffertCents" | "plafondJourCents" | "plafondJourTirages" | "plafondJourUtilisations" | "expireLe" | "validiteFinLe" | "activationRequise" | "activeeLe" | "desactiveLe"> & {
+  // Mode F : tirages restants du forfait (vide : pas de forfait)
+  tiragesRestants?: number | null;
   // Entreprise du lieu d'origine de la carte (zone GROUPE)
   entrepriseLieu?: number | null;
 };
@@ -195,9 +197,10 @@ export async function groupeDuLieu(lieuId: number): Promise<{ entreprise: string
 }
 
 /** Un crédit offert ou de test entre dans la part offerte ; un crédit vendu, dans la part payée */
-export const estOffert = (origine: "VENDU" | "OFFERT" | "TEST" | null | undefined) => origine === "OFFERT" || origine === "TEST";
+export const estOffert = (origine: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null | undefined) => origine === "OFFERT" || origine === "TEST";
 
-export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number; offertCents: number } | { ok: false; raison: RaisonRefusCarte };
+// tiragesForfait : tirages décomptés du forfait (mode F), absent sans forfait
+export type Decision = { ok: true; effet: EffetCarteLieu; debitCents: number; offertCents: number; tiragesForfait?: number } | { ok: false; raison: RaisonRefusCarte };
 
 /**
  * Décision pour une présentation de carte. `dejaJour` : ce que la carte a déjà servi pendant la nuit d'exploitation
@@ -222,6 +225,11 @@ export function deciderCarte(
   if (carte.plafondJourUtilisations != null && c.dejaJour.utilisations + 1 > carte.plafondJourUtilisations) return { ok: false, raison: "PLAFOND" };
   if (carte.effet === "OFFERT") {
     if (carte.plafondJourTirages != null && c.dejaJour.tirages + c.nb > carte.plafondJourTirages) return { ok: false, raison: "PLAFOND" };
+    // Mode F : le forfait couvre toute la commande, sinon refus (l'invité paie alors par carte bancaire), pas de partiel
+    if (carte.tiragesRestants != null) {
+      if (carte.tiragesRestants < c.nb) return { ok: false, raison: "SOLDE_INSUFFISANT" };
+      return { ok: true, effet: "OFFERT", debitCents: 0, offertCents: 0, tiragesForfait: c.nb };
+    }
     return { ok: true, effet: "OFFERT", debitCents: 0, offertCents: 0 };
   }
   if (carte.plafondJourCents != null && c.dejaJour.cents + c.montantCents > carte.plafondJourCents) return { ok: false, raison: "PLAFOND" };
@@ -353,6 +361,7 @@ export async function utiliserCarte(borneId: number, d: DemandeUtilisation, main
         const maj = await db.carteLieu.update({ where: { id: carte!.id }, data: { soldeCents: { decrement: decision.debitCents }, soldeOffertCents: { decrement: decision.offertCents } }, select: { soldeCents: true } });
         soldeApres = maj.soldeCents;
       }
+      if (decision.ok && decision.tiragesForfait) await db.carteLieu.update({ where: { id: carte!.id }, data: { tiragesRestants: { decrement: decision.tiragesForfait } } });
       const u = await db.utilisationCarteLieu.create({
         data: {
           carteId: carte?.id ?? null,
@@ -369,6 +378,7 @@ export async function utiliserCarte(borneId: number, d: DemandeUtilisation, main
           effet: decision.ok ? decision.effet : null,
           montantDebiteCents: decision.ok ? decision.debitCents : 0,
           montantOffertCents: decision.ok ? decision.offertCents : 0,
+          tiragesForfait: decision.ok ? (decision.tiragesForfait ?? 0) : 0,
           soldeApresCents: soldeApres,
           raison: decision.ok ? null : decision.raison,
           horodatage: maintenant,
@@ -415,9 +425,36 @@ export async function annulerUtilisation(borneId: number, utilisationId: string,
           console.warn(`[cartes] annulation refusée, plus de 7 jours après l'utilisation : borne ${borneId}, utilisation ${u.id}`);
           return { ok: true as const, annulee: false };
         }
-        if (u.carteId && u.montantDebiteCents > 0) {
-          await db.$queryRaw`SELECT id FROM cartes_lieu WHERE id = ${u.carteId} FOR UPDATE`;
-          await db.carteLieu.update({ where: { id: u.carteId }, data: { soldeCents: { increment: u.montantDebiteCents }, soldeOffertCents: { increment: u.montantOffertCents } } });
+        if (u.carteId && (u.montantDebiteCents > 0 || u.tiragesForfait > 0)) {
+          // Carte remplacée depuis (perdue, volée) : le montant revient à la carte qui la remplace, tracé sur celle-ci
+          let cible = u.carteId;
+          for (let i = 0; i < 20; i++) {
+            const [c] = await db.$queryRaw<{ remplacee_par_id: number | null }[]>`SELECT remplacee_par_id FROM cartes_lieu WHERE id = ${cible} FOR UPDATE`;
+            if (!c?.remplacee_par_id) break;
+            cible = c.remplacee_par_id;
+          }
+          const apres = await db.carteLieu.update({
+            where: { id: cible },
+            data: {
+              soldeCents: { increment: u.montantDebiteCents },
+              soldeOffertCents: { increment: u.montantOffertCents },
+              // Forfait : les tirages reviennent (une carte remplacée a passé son forfait à la nouvelle)
+              ...(u.tiragesForfait > 0 ? { tiragesRestants: { increment: u.tiragesForfait } } : {}),
+            },
+            select: { soldeCents: true, tiragesRestants: true },
+          });
+          if (cible !== u.carteId) {
+            const origine = await db.carteLieu.findUniqueOrThrow({ where: { id: u.carteId }, select: { numero: true } });
+            await db.mouvementCarteLieu.create({
+              data: {
+                carteId: cible,
+                montantCents: u.montantDebiteCents,
+                soldeApresCents: apres.soldeCents,
+                ...(u.tiragesForfait > 0 ? { tirages: u.tiragesForfait, tiragesApres: apres.tiragesRestants } : {}),
+                origine: "REPORT",
+                note: `Tirage annulé par la borne sur ${formatNumero(origine.numero)} (carte remplacée)`, createdAt: maintenant },
+            });
+          }
         }
         await db.utilisationCarteLieu.update({ where: { id: u.id }, data: { annuleeLe: maintenant, annulationRaison: raison } });
         return { ok: true as const, annulee: true };

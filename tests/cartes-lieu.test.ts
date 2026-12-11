@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { annulationHorsDelai, dansLaZone, deciderCarte, partOffert, finUid, finValidite, finValiditeRelative, formatNumero, jetonValide, LIMITE_REFUS_MINUTE, lireCsvCartes, lireNumero, lireReferenceCarte, nouveauJeton, montantMaxCommande, noterRefus, normaliserUid, nuitExploitation, reponseUtilisation, tropDeRefus, verifierRenvoi } from "../src/cartes/cartesLieu.js";
 import { validerLotTransactions } from "../src/ingestion/validation.js";
-import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, lieuxClient, lundis, zoneCarte, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
+import { corpsAssocier, corpsCreation, corpsLot, corpsMouvement, corpsRemplacement, corpsTirages, lieuxClient, lundis, zoneCarte, messageUidExistant, routeClientPermise, validiteRelative } from "../src/routes/cartesLieu.js";
 
 // Cartes sans contact du lieu (Mifare), avenant du 23/11/2026 et sa version 2 (24/11)
 
@@ -342,4 +342,54 @@ describe("évolution par semaine", () => {
     expect(lundis(new Date("2026-12-14T00:00:00Z"), 1)).toEqual(["2026-12-14"]);
   });
   it("un compte client peut lire l'évolution de ses lieux", () => expect(routeClientPermise("GET", "/stats/semaines")).toBe(true));
+});
+
+describe("remplacement d'une carte (perdue, volée, abîmée)", () => {
+  it("demande le motif et une seule nouvelle carte : numéro en stock ou UID lu par une borne", () => {
+    expect(corpsRemplacement.safeParse({ motif: "PERDUE", numero: "SZ-004188" }).success).toBe(true);
+    expect(corpsRemplacement.safeParse({ motif: "VOLEE", uid: "04:a1:b2:c3" }).success).toBe(true);
+    expect(corpsRemplacement.safeParse({ motif: "PERDUE" }).success).toBe(false);
+    expect(corpsRemplacement.safeParse({ motif: "PERDUE", numero: "SZ-004188", uid: "04A1B2C3" }).success).toBe(false);
+    expect(corpsRemplacement.safeParse({ motif: "OUBLIEE", numero: "SZ-004188" }).success).toBe(false);
+    expect(corpsRemplacement.safeParse({ motif: "ABIMEE", uid: "pas un uid" }).success).toBe(false);
+  });
+  it("le crédit reporté n'est pas offert et ne se saisit pas à la main", () => {
+    expect(partOffert(1500, 500, 1500)).toBe(500);
+    expect(corpsMouvement.safeParse({ montantCents: 1000, origine: "REPORT" }).success).toBe(false);
+  });
+  it("un compte client ne remplace pas une carte (réservé à Selfizee)", () => expect(routeClientPermise("POST", "/12/remplacer")).toBe(false));
+});
+
+describe("mode F : forfait de tirages", () => {
+  const forfait = { ...carte, effet: "OFFERT" as const, soldeCents: 0 };
+  it("décompte les tirages tant que le forfait couvre la commande, sinon SOLDE_INSUFFISANT", () => {
+    expect(deciderCarte({ ...forfait, tiragesRestants: 5 }, { ...demande, nb: 2 })).toEqual({ ok: true, effet: "OFFERT", debitCents: 0, offertCents: 0, tiragesForfait: 2 });
+    expect(deciderCarte({ ...forfait, tiragesRestants: 2 }, { ...demande, nb: 2 }).ok).toBe(true);
+    expect(deciderCarte({ ...forfait, tiragesRestants: 1 }, { ...demande, nb: 2 })).toEqual({ ok: false, raison: "SOLDE_INSUFFISANT" });
+    expect(deciderCarte({ ...forfait, tiragesRestants: 0 }, { ...demande, nb: 1 })).toEqual({ ok: false, raison: "SOLDE_INSUFFISANT" });
+  });
+  it("sans forfait (personnel, mode E), rien n'est décompté", () => {
+    const d = deciderCarte({ ...forfait, tiragesRestants: null }, demande);
+    expect(d).toEqual({ ok: true, effet: "OFFERT", debitCents: 0, offertCents: 0 });
+    expect(d.ok && d.tiragesForfait).toBeFalsy();
+  });
+  it("le plafond par nuit s'applique aussi à un forfait", () => {
+    expect(deciderCarte({ ...forfait, tiragesRestants: 10, plafondJourTirages: 3 }, { ...demande, nb: 2, dejaJour: { cents: 0, tirages: 2, utilisations: 1 } })).toEqual({ ok: false, raison: "PLAFOND" });
+  });
+  it("un forfait demande son origine, et son prix quand il est vendu", () => {
+    const base = { uid: "04A1B2C3", lieuId: 7, effet: "OFFERT", tiragesForfait: 5 };
+    expect(corpsCreation.safeParse(base).success).toBe(false);
+    expect(corpsCreation.safeParse({ ...base, origineSolde: "VENDU" }).success).toBe(false);
+    expect(corpsCreation.safeParse({ ...base, origineSolde: "VENDU", prixForfaitCents: 1500 }).success).toBe(true);
+    expect(corpsCreation.safeParse({ ...base, origineSolde: "OFFERT" }).success).toBe(true);
+    expect(corpsLot.safeParse({ nom: "Anniversaires", effet: "OFFERT", tiragesForfait: 5, origineSolde: "VENDU" }).success).toBe(false);
+    expect(corpsLot.safeParse({ nom: "Anniversaires", effet: "OFFERT", tiragesForfait: 5, origineSolde: "VENDU", prixForfaitCents: 1500 }).success).toBe(true);
+  });
+  it("ajouter des tirages demande l'origine ; en retirer, non", () => {
+    expect(corpsTirages.safeParse({ tirages: 5 }).success).toBe(false);
+    expect(corpsTirages.safeParse({ tirages: 5, origine: "VENDU" }).success).toBe(false);
+    expect(corpsTirages.safeParse({ tirages: 5, origine: "VENDU", prixCents: 1500 }).success).toBe(true);
+    expect(corpsTirages.safeParse({ tirages: -2 }).success).toBe(true);
+    expect(corpsTirages.safeParse({ tirages: 0, origine: "OFFERT" }).success).toBe(false);
+  });
 });

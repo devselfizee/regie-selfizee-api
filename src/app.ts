@@ -37,6 +37,7 @@ import { mesPhotosRouter } from "./routes/mesPhotos.js";
 import { synchroPikcloudRouter } from "./routes/synchroPikcloud.js";
 import { souvenirRouter } from "./routes/souvenir.js";
 import { cartesPublicRouter } from "./routes/cartesPublic.js";
+import { webhookStripeRouter } from "./routes/webhookStripe.js";
 import { webhookMailjetRouter } from "./routes/webhookMailjet.js";
 import { rgpdRouter } from "./routes/rgpd.js";
 import { modelesMailRouter } from "./routes/modelesMail.js";
@@ -128,6 +129,8 @@ export function creerApp() {
   // Webhook PikCloud : médias des séances, secret partagé X-Synchro-Token, pas de CORS (machine à machine)
   app.use("/webhooks/v1/pikcloud", express.json({ limit: "64kb" }), synchroPikcloudRouter);
   // Webhook Mailjet : rebonds des mails de la page souvenir, clé partagée dans l'URL (?cle=MAILJET_WEBHOOK_SECRET)
+  // Stripe : recharge en ligne des cartes du lieu (corps brut, signature vérifiée dans le routeur)
+  app.use("/webhooks/v1/stripe", webhookStripeRouter);
   app.use("/webhooks/v1/mailjet", express.json({ limit: "1mb" }), webhookMailjetRouter);
 
   // Cadres du studio : rendu PNG + JSON Fabric avec ses illustrations, jusqu'à 25 Mo (lu avant la limite générale)

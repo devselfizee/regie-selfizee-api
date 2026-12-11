@@ -112,3 +112,34 @@ sa raison et son heure, visibles sur la fiche de la carte.
 - **Désactiver une carte** perdue, volée ou copiée : les bornes la refusent dès la présentation suivante.
 - **L'historique** liste chaque présentation : acceptée ou refusée avec sa raison, montant, annulation éventuelle
   et vente reliée.
+- **Remplacer une carte** perdue, volée ou abîmée (fiche de la carte, Selfizee seulement) : l'ancienne est désactivée
+  d'abord, puis son solde (part payée et part offerte) et ses réglages passent à la nouvelle carte, avec la même fin de
+  validité. La nouvelle est une carte en stock (par son numéro) ou une carte passée à une borne. Le crédit reporté a
+  l'origine « Report » : déjà compté à la vente, il n'entre pas dans le CA. Une annulation de borne qui arrive après le
+  remplacement est rendue à la nouvelle carte. Côté borne, rien ne change.
+- **Commissions** (avenant « gestion des cartes », § 4 bis) : la vente payée par carte compte pour le lieu de la borne,
+  comme une carte bancaire, **sauf la part prise sur du crédit offert** (bonus, promotion, test), retirée de la base de
+  calcul et dite dans le détail du relevé. La prime d'apport du lieu d'origine attend la décision de l'exploitant.
+- **Forfait de tirages (mode F)** : une carte « tirages offerts » peut avoir un forfait (« 5 photos »), réglé au lot ou
+  à la carte, avec son origine et son prix s'il est vendu (il entre alors dans le CA, à l'entrée de la carte ou à l'ajout
+  de tirages). Chaque utilisation acceptée décompte `nb` tirages ; si le forfait ne couvre pas toute la commande, la
+  borne reçoit `SOLDE_INSUFFISANT` (contrat inchangé) et l'invité paie autrement. Une annulation rend les tirages. Sans
+  forfait, la carte reste une carte du personnel (mode E), limitée par ses plafonds.
+
+## 5. Recharge en ligne par l'invité (mode C)
+
+Page de la carte (QR code au dos) : packs définis par Selfizee (onglet « Recharge en ligne » de la page Cartes du lieu),
+paiement Stripe Checkout, carte créditée à la confirmation signée de Stripe (jamais au retour du navigateur), une seule
+fois. Le prix payé est un crédit « Vendu » (CA) ; le bonus du pack, un crédit « Offert » (sans commission). Proposée pour
+une carte active qui débite un solde. Un paiement confirmé pour une carte remplacée depuis va à la nouvelle carte.
+
+**Désactivée tant que Stripe n'est pas configuré** : sans `STRIPE_SECRET_KEY` et `STRIPE_WEBHOOK_SECRET`, ni la page de
+l'invité ni la Régie ne montrent la recharge. Mise en route (DEV d'abord, avec une clé de test `sk_test_…`) :
+
+1. Coolify, ressource API : `STRIPE_SECRET_KEY` ; `CARTES_PAGE_URL` si la page des cartes n'est pas sur `APP_URL`.
+2. Stripe, Développeurs → Webhooks → Ajouter : adresse `<API>/webhooks/v1/stripe`, événements
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`.
+3. Coolify : `STRIPE_WEBHOOK_SECRET` = secret de signature du webhook (`whsec_…`), puis redéployer.
+4. Essai : carte de test Stripe 4242 4242 4242 4242 ; la fiche de la carte montre la recharge « Payée » et le crédit.
+
+Reste à faire (§ 5) : factures pour les professionnels, montant libre avec barème dégressif, packs par lot.
