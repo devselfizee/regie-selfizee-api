@@ -2045,6 +2045,9 @@ model CarteLieu {
   // Part du solde venue d'un crédit offert ou de test (avenant « gestion des cartes », § 4 bis : pas de commission sur
   // le crédit offert). Toujours entre 0 et soldeCents ; consommée après le crédit payé (partOffert).
   soldeOffertCents        Int                 @default(0) @map("solde_offert_cents")
+  // Mode F, forfait de tirages (carte OFFERT) : tirages restants, décomptés à chaque utilisation ; à 0, la borne reçoit
+  // SOLDE_INSUFFISANT. Vide : pas de forfait (carte du personnel, mode E, limitée seulement par ses plafonds).
+  tiragesRestants         Int?                @map("tirages_restants")
   // Zone de validité (§ 4 bis) : bornes du lieu d'origine (lieuId), des lieux de la même entreprise, ou de tout le réseau
   zone                    ZoneCarte           @default(LIEU)
   // Plafonds par nuit d'exploitation (12 h à 12 h, heure de Paris), facultatifs : en euros pour DEBITE, en tirages
@@ -2130,7 +2133,11 @@ model LotCartesLieu {
   effet                   EffetCarteLieu
   // Solde de départ de chaque carte (DEBITE) et son origine, obligatoire quand il n'est pas nul
   soldeInitialCents       Int                 @default(0) @map("solde_initial_cents")
+  // Solde de départ (DEBITE) ou forfait de départ (OFFERT) : son origine, obligatoire quand il n'est pas nul
   origineSolde            OrigineCreditCarte? @map("origine_solde")
+  // Mode F : tirages du forfait de chaque carte (OFFERT) et prix d'un forfait vendu (CA, origine VENDU)
+  tiragesForfait          Int?                @map("tirages_forfait")
+  prixForfaitCents        Int?                @map("prix_forfait_cents")
   plafondJourCents        Int?                @map("plafond_jour_cents")
   plafondJourTirages      Int?                @map("plafond_jour_tirages")
   plafondJourUtilisations Int?                @map("plafond_jour_utilisations")
@@ -2169,6 +2176,8 @@ model UtilisationCarteLieu {
   montantDebiteCents Int             @default(0) @map("montant_debite_cents")
   // Part du débit prise sur le crédit offert de la carte (§ 4 bis)
   montantOffertCents Int             @default(0) @map("montant_offert_cents")
+  // Mode F : tirages décomptés du forfait de la carte (rendus à l'annulation)
+  tiragesForfait     Int             @default(0) @map("tirages_forfait")
   soldeApresCents    Int?            @map("solde_apres_cents")
   // Refus : INCONNUE, DESACTIVEE, EXPIREE, LIEU, PLAFOND, SOLDE_INSUFFISANT, ANNULEE
   raison             String?         @db.VarChar(32)
@@ -2194,6 +2203,10 @@ model MouvementCarteLieu {
   // Signé : positif = crédit, négatif = retrait
   montantCents    Int                 @map("montant_cents")
   soldeApresCents Int                 @map("solde_apres_cents")
+  // Mode F : tirages ajoutés (positif) ou retirés (négatif) au forfait, et forfait après ; montantCents est alors le prix
+  // payé pour ces tirages (CA si VENDU, 0 sinon), le solde en euros ne bouge pas
+  tirages         Int?
+  tiragesApres    Int?                @map("tirages_apres")
   origine         OrigineCreditCarte?
   note            String?
   parId           Int?                @map("par_id")

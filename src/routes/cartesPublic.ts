@@ -98,7 +98,8 @@ cartesPublicRouter.get(
       zone: c.zone === "GROUPE" && !groupe ? "LIEU" : c.zone,
       lieuxGroupe: groupe ? groupe.lieux.slice(0, 20) : null,
       // Carte de tirages offerts : ce qu'il reste ce soir quand la carte a un plafond par nuit
-      offert: c.effet === "OFFERT" ? { plafondNuit: c.plafondJourTirages, resteCeSoir: nuit ? Math.max(0, c.plafondJourTirages! - Number(nuit[0]?.tirages ?? 0)) : null } : null,
+      // Mode F : photos restantes du forfait
+      offert: c.effet === "OFFERT" ? { plafondNuit: c.plafondJourTirages, resteCeSoir: nuit ? Math.max(0, c.plafondJourTirages! - Number(nuit[0]?.tirages ?? 0)) : null, forfaitRestant: c.tiragesRestants } : null,
       passages,
     });
   })

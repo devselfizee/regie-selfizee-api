@@ -120,3 +120,8 @@ sa raison et son heure, visibles sur la fiche de la carte.
 - **Commissions** (avenant « gestion des cartes », § 4 bis) : la vente payée par carte compte pour le lieu de la borne,
   comme une carte bancaire, **sauf la part prise sur du crédit offert** (bonus, promotion, test), retirée de la base de
   calcul et dite dans le détail du relevé. La prime d'apport du lieu d'origine attend la décision de l'exploitant.
+- **Forfait de tirages (mode F)** : une carte « tirages offerts » peut avoir un forfait (« 5 photos »), réglé au lot ou
+  à la carte, avec son origine et son prix s'il est vendu (il entre alors dans le CA, à l'entrée de la carte ou à l'ajout
+  de tirages). Chaque utilisation acceptée décompte `nb` tirages ; si le forfait ne couvre pas toute la commande, la
+  borne reçoit `SOLDE_INSUFFISANT` (contrat inchangé) et l'invité paie autrement. Une annulation rend les tirages. Sans
+  forfait, la carte reste une carte du personnel (mode E), limitée par ses plafonds.

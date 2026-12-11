@@ -144,6 +144,8 @@ const ligne = (c: Prisma.CarteLieuGetPayload<{ include: { lieu: { select: { id: 
   soldeCents: c.soldeCents,
   // Part du solde venue d'un crédit offert ou de test (sans commission, § 4 bis)
   soldeOffertCents: c.soldeOffertCents,
+  // Mode F : tirages restants du forfait (vide : pas de forfait)
+  tiragesRestants: c.tiragesRestants,
   zone: c.zone,
   plafondJourCents: c.plafondJourCents,
   plafondJourTirages: c.plafondJourTirages,
@@ -243,6 +245,18 @@ const uidValide = z.string().transform((v, ctx) => normaliserUid(v) ?? (ctx.addI
 const origine = z.enum(["VENDU", "OFFERT", "TEST"]);
 const MESSAGE_ORIGINE = "Indiquez l'origine du crédit : vendu, offert ou test.";
 
+// Mode F, forfait de tirages (carte « tirages offerts ») : nombre de tirages, et prix d'un forfait vendu (il entre dans le
+// CA à la vente, § 6). Vide : pas de forfait (carte du personnel, mode E).
+const tiragesForfait = z.number().int().min(1).max(10_000).nullable().optional();
+const prixForfaitCents = z.number().int().min(0).max(1_000_000).nullable().optional();
+const MESSAGE_PRIX = "Indiquez le prix du forfait vendu (il entre dans le CA).";
+type AvecForfait = { effet: "DEBITE" | "OFFERT"; tiragesForfait?: number | null; origineSolde?: "VENDU" | "OFFERT" | "TEST" | null; prixForfaitCents?: number | null };
+const forfaitSansOrigine = (d: AvecForfait) => d.effet === "OFFERT" && !!d.tiragesForfait && !d.origineSolde;
+const forfaitVenduSansPrix = (d: AvecForfait) => d.effet === "OFFERT" && !!d.tiragesForfait && d.origineSolde === "VENDU" && d.prixForfaitCents == null;
+/** Forfait d'une carte ou d'un lot : null pour une carte qui débite ou sans forfait ; prix seulement s'il est vendu */
+const forfaitDe = (d: AvecForfait) =>
+  d.effet === "OFFERT" && d.tiragesForfait ? { tirages: d.tiragesForfait, prixCents: d.origineSolde === "VENDU" ? (d.prixForfaitCents ?? 0) : 0 } : null;
+
 export const corpsCreation = corpsCarte
   .extend({
     uid: uidValide,
@@ -250,8 +264,12 @@ export const corpsCreation = corpsCarte
     origineSolde: origine.nullable().optional(),
     // Mode B : le solde de départ devient la valeur créditée à l'activation
     activationRequise: z.boolean().optional(),
+    tiragesForfait,
+    prixForfaitCents,
   })
-  .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
+  .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] })
+  .refine((d) => !forfaitSansOrigine(d), { message: MESSAGE_ORIGINE, path: ["origineSolde"] })
+  .refine((d) => !forfaitVenduSansPrix(d), { message: MESSAGE_PRIX, path: ["prixForfaitCents"] });
 
 export const corpsMouvement = z
   .object({
@@ -313,8 +331,10 @@ async function demarrerValidite(db: Db, ids: number[], maintenant = new Date()) 
 async function entrerCartes(
   db: Db,
   cartes: { uid: string; numero?: number | null; jeton?: string | null }[],
-  o: { lieuId: number | null; lotId: number | null; reglages: Reglages; soldeCents: number; origineSolde: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null; parId: number | null; activation?: boolean }
+  o: { lieuId: number | null; lotId: number | null; reglages: Reglages; soldeCents: number; origineSolde: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null; parId: number | null; activation?: boolean; forfait?: { tirages: number; prixCents: number } | null }
 ) {
+  // Mode F : forfait posé à l'entrée (une carte à activer reste refusée jusqu'à l'activation), vendu au lieu à ce moment
+  const forfait = o.reglages.effet === "OFFERT" ? (o.forfait ?? null) : null;
   const valeur = o.reglages.effet === "DEBITE" ? o.soldeCents : 0;
   // Carte à activer (mode B) : rien n'est crédité à l'entrée, la valeur l'est à l'activation
   const solde = o.activation ? 0 : valeur;
@@ -328,6 +348,7 @@ async function entrerCartes(
       lotId: o.lotId,
       soldeCents: solde,
       soldeOffertCents: estOffert(o.origineSolde) ? solde : 0,
+      tiragesRestants: forfait ? forfait.tirages : null,
       ...(o.activation ? { activationRequise: true, valeurActivationCents: valeur, origineActivation: valeur ? o.origineSolde : null } : {}),
       creeParId: o.parId,
     })),
@@ -340,6 +361,10 @@ async function entrerCartes(
   if (solde > 0)
     await db.mouvementCarteLieu.createMany({
       data: creees.map((c) => ({ carteId: c.id, montantCents: solde, soldeApresCents: solde, origine: o.origineSolde!, note: "Solde initial", parId: o.parId })),
+    });
+  if (forfait)
+    await db.mouvementCarteLieu.createMany({
+      data: creees.map((c) => ({ carteId: c.id, montantCents: forfait.prixCents, soldeApresCents: 0, tirages: forfait.tirages, tiragesApres: forfait.tirages, origine: o.origineSolde!, note: "Forfait de départ", parId: o.parId })),
     });
   await tracer(db, creees.map((c) => c.id), "ENTREE", o.parId, { lotId: o.lotId, lieuId: o.lieuId });
   if (o.lieuId) await demarrerValidite(db, creees.map((c) => c.id));
@@ -368,7 +393,7 @@ cartesLieuRouter.post(
     const { lieuId, ...reglages } = donnees(d);
     try {
       const [carte] = await prisma.$transaction((db) =>
-        entrerCartes(db, [{ uid: d.uid }], { lieuId, lotId: null, reglages, soldeCents: d.soldeInitialCents ?? 0, origineSolde: d.origineSolde ?? null, parId: parDe(req), activation: d.activationRequise })
+        entrerCartes(db, [{ uid: d.uid }], { lieuId, lotId: null, reglages, soldeCents: d.soldeInitialCents ?? 0, origineSolde: d.origineSolde ?? null, parId: parDe(req), activation: d.activationRequise, forfait: forfaitDe(d) })
       );
       res.status(201).json({ id: carte.id, uid: carte.uid, numero: formatNumero(carte.numero) });
     } catch (e) {
@@ -397,14 +422,20 @@ export const corpsLot = z
     activationRequise: z.boolean().default(false),
     zone: zoneCarte,
     notes: z.string().trim().max(2000).nullable().optional(),
+    tiragesForfait,
+    prixForfaitCents,
   })
-  .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] });
+  .refine((d) => d.effet !== "DEBITE" || !d.soldeInitialCents || d.origineSolde, { message: MESSAGE_ORIGINE, path: ["origineSolde"] })
+  .refine((d) => !forfaitSansOrigine(d), { message: MESSAGE_ORIGINE, path: ["origineSolde"] })
+  .refine((d) => !forfaitVenduSansPrix(d), { message: MESSAGE_PRIX, path: ["prixForfaitCents"] });
 
 const donneesLot = (d: z.infer<typeof corpsLot>) => ({
   nom: d.nom,
   effet: d.effet,
   soldeInitialCents: d.effet === "DEBITE" ? d.soldeInitialCents : 0,
-  origineSolde: d.effet === "DEBITE" && d.soldeInitialCents ? (d.origineSolde ?? null) : null,
+  origineSolde: (d.effet === "DEBITE" && d.soldeInitialCents) || (d.effet === "OFFERT" && d.tiragesForfait) ? (d.origineSolde ?? null) : null,
+  tiragesForfait: forfaitDe(d)?.tirages ?? null,
+  prixForfaitCents: d.effet === "OFFERT" && d.tiragesForfait && d.origineSolde === "VENDU" ? (d.prixForfaitCents ?? 0) : null,
   plafondJourCents: d.effet === "DEBITE" ? (d.plafondJourCents ?? null) : null,
   plafondJourTirages: d.effet === "OFFERT" ? (d.plafondJourTirages ?? null) : null,
   plafondJourUtilisations: d.plafondJourUtilisations ?? null,
@@ -436,6 +467,8 @@ const vueLot = (l: Lot, n?: { total: number; stock: number; auLieu: number; desa
   effet: l.effet,
   soldeInitialCents: l.soldeInitialCents,
   origineSolde: l.origineSolde,
+  tiragesForfait: l.tiragesForfait,
+  prixForfaitCents: l.prixForfaitCents,
   plafondJourCents: l.plafondJourCents,
   plafondJourTirages: l.plafondJourTirages,
   plafondJourUtilisations: l.plafondJourUtilisations,
@@ -519,7 +552,7 @@ cartesLieuRouter.post(
     if (d.lieuId) await lieuExiste(d.lieuId);
     try {
       const [carte] = await prisma.$transaction((db) =>
-        entrerCartes(db, [{ uid: d.uid, numero }], { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req), activation: l.activationRequise })
+        entrerCartes(db, [{ uid: d.uid, numero }], { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req), activation: l.activationRequise, forfait: l.effet === "OFFERT" && l.tiragesForfait ? { tirages: l.tiragesForfait, prixCents: l.prixForfaitCents ?? 0 } : null })
       );
       res.status(201).json({ id: carte.id, uid: carte.uid, numero: formatNumero(carte.numero) });
     } catch (e) {
@@ -560,7 +593,7 @@ cartesLieuRouter.post(
       return res.status(400).json({ error: "IMPORT_REFUSE", message: `${erreurs.length} ligne${erreurs.length > 1 ? "s" : ""} refusée${erreurs.length > 1 ? "s" : ""} : rien n'a été enregistré.`, erreurs: erreurs.slice(0, 200) });
     }
     const creees = await prisma.$transaction(
-      (db) => entrerCartes(db, lignes, { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req), activation: l.activationRequise }),
+      (db) => entrerCartes(db, lignes, { lieuId: d.lieuId ?? null, lotId: l.id, reglages: reglagesDuLot(l), soldeCents: l.soldeInitialCents, origineSolde: l.origineSolde, parId: parDe(req), activation: l.activationRequise, forfait: l.effet === "OFFERT" && l.tiragesForfait ? { tirages: l.tiragesForfait, prixCents: l.prixForfaitCents ?? 0 } : null }),
       { timeout: 60_000 }
     );
     res.status(201).json({ creees: creees.length });
@@ -634,7 +667,7 @@ cartesLieuRouter.get(
     if (lieux && !lieux.includes(lieuId)) throw new HttpError(404, "INTROUVABLE");
     const jourJ = ymd(aujourdhui());
     const [[cartes], credits, [conso], [croises]] = await Promise.all([
-      prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; a_activer: bigint; activees: bigint; utilisees: bigint; restant: bigint | null; restant_offert: bigint | null }[]>`
+      prisma.$queryRaw<{ total: bigint; actives: bigint; desactivees: bigint; a_activer: bigint; activees: bigint; utilisees: bigint; restant: bigint | null; restant_offert: bigint | null; tirages_restants: bigint | null }[]>`
         SELECT count(*) total,
           count(*) FILTER (WHERE desactive_le IS NULL AND (NOT activation_requise OR activee_le IS NOT NULL)
             AND (expire_le IS NULL OR expire_le >= ${jourJ}::date)
@@ -644,7 +677,8 @@ cartesLieuRouter.get(
           count(*) FILTER (WHERE activation_requise AND activee_le IS NOT NULL) activees,
           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM utilisations_carte_lieu u WHERE u.carte_id = c.id AND u.accepte AND u.annulee_le IS NULL)) utilisees,
           sum(solde_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant,
-          sum(solde_offert_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant_offert
+          sum(solde_offert_cents) FILTER (WHERE effet = 'DEBITE' AND desactive_le IS NULL) restant_offert,
+          sum(tirages_restants) FILTER (WHERE effet = 'OFFERT' AND desactive_le IS NULL) tirages_restants
         FROM cartes_lieu c WHERE lieu_id = ${lieuId}`,
       prisma.$queryRaw<{ origine: "VENDU" | "OFFERT" | "TEST" | "REPORT" | null; cents: bigint }[]>`
         SELECT m.origine, sum(m.montant_cents) cents FROM mouvements_carte_lieu m JOIN cartes_lieu c ON c.id = m.carte_id
@@ -676,7 +710,8 @@ cartesLieuRouter.get(
       credit: { vendu: credit("VENDU"), offert: credit("OFFERT"), test: credit("TEST"), report: credit("REPORT"), sansOrigine: credit(null), consomme: Number(conso.consomme ?? 0), consommeOffert: Number(conso.consomme_offert ?? 0), restant: Number(cartes.restant ?? 0), restantOffert: Number(cartes.restant_offert ?? 0) },
       // Utilisations hors du lieu d'origine (zone groupe ou réseau)
       horsLieu: { ailleursCents: Number(croises.ailleurs_cents ?? 0), ailleurs: Number(croises.ailleurs), exterieuresCents: Number(croises.exterieures_cents ?? 0), exterieures: Number(croises.exterieures) },
-      tirages: { payes: Number(conso.tirages_payes ?? 0), offerts: Number(conso.tirages_offerts ?? 0), utilisations: Number(conso.utilisations) },
+      // restantsForfait : tirages encore sur les forfaits (mode F) des cartes du lieu
+      tirages: { payes: Number(conso.tirages_payes ?? 0), offerts: Number(conso.tirages_offerts ?? 0), utilisations: Number(conso.utilisations), restantsForfait: Number(cartes.tirages_restants ?? 0) },
     });
   })
 );
@@ -967,6 +1002,7 @@ cartesLieuRouter.get(
         effet: u.effet,
         montantDebiteCents: u.montantDebiteCents,
         montantOffertCents: u.montantOffertCents,
+        tiragesForfait: u.tiragesForfait,
         soldeApresCents: u.soldeApresCents,
         raison: u.raison,
         annuleeLe: u.annuleeLe,
@@ -975,7 +1011,7 @@ cartesLieuRouter.get(
           .filter((v) => v.borneId === u.borneId && v.carteUtilisationId === u.utilisationId)
           .map((v) => ({ id: String(v.id), transactionIdModule: v.transactionIdModule, statut: v.statut, montantTtcCents: v.montantTtcCents })),
       })),
-      mouvements: mouvements.map((m) => ({ id: m.id, le: m.createdAt, montantCents: m.montantCents, soldeApresCents: m.soldeApresCents, origine: m.origine, note: m.note, par: m.par })),
+      mouvements: mouvements.map((m) => ({ id: m.id, le: m.createdAt, montantCents: m.montantCents, soldeApresCents: m.soldeApresCents, tirages: m.tirages, tiragesApres: m.tiragesApres, origine: m.origine, note: m.note, par: m.par })),
     });
   })
 );
@@ -990,12 +1026,13 @@ cartesLieuRouter.patch(
     // Lieu vide : la carte reste en stock
     const d = corpsCarte.extend({ lieuId: z.number().int().positive().nullable() }).parse(req.body);
     if (d.lieuId) await lieuExiste(d.lieuId);
-    const c = await prisma.carteLieu.findUnique({ where: { id }, select: { soldeCents: true, lieuId: true, lieu: { select: { enseigne: true } } } });
+    const c = await prisma.carteLieu.findUnique({ where: { id }, select: { soldeCents: true, tiragesRestants: true, lieuId: true, lieu: { select: { enseigne: true } } } });
     if (!c) throw new HttpError(404, "INTROUVABLE");
     if (c.lieuId != null && c.lieuId !== d.lieuId)
       throw new HttpError(409, "AUTRE_LIEU", `Cette carte est au lieu « ${c.lieu!.enseigne} » : remettez-la d'abord en stock.`);
     // Une carte qui garde du crédit ne devient pas « offert » : le solde serait perdu sans trace
     if (d.effet === "OFFERT" && c.soldeCents > 0) throw new HttpError(400, "SOLDE_RESTANT", "Retirez d'abord le solde restant de la carte avant de la passer en tirages offerts.");
+    if (d.effet === "DEBITE" && c.tiragesRestants) throw new HttpError(400, "TIRAGES_RESTANTS", "Retirez d'abord les tirages restants du forfait avant de faire débiter la carte.");
     await prisma.$transaction(async (db) => {
       const maj = await db.carteLieu.update({ where: { id }, data: donnees(d), select: { validiteDebutLe: true, validiteDuree: true, validiteUnite: true } });
       if (c.lieuId == null && d.lieuId) await tracer(db, [id], "LIEU", parDe(req), { lieuId: d.lieuId });
@@ -1038,6 +1075,53 @@ cartesLieuRouter.post(
       return apres;
     });
     res.json({ soldeCents: solde });
+  })
+);
+
+// Ajouter des tirages au forfait (vente d'un forfait, geste) ou en retirer (mode F). Un ajout sur une carte de tirages
+// offerts sans forfait lui en crée un. Un forfait vendu entre dans le CA par son prix (§ 6).
+export const corpsTirages = z
+  .object({
+    tirages: z.number().int().min(-10_000).max(10_000).refine((n) => n !== 0, "Nombre non nul"),
+    origine: origine.nullable().optional(),
+    prixCents: z.number().int().min(0).max(1_000_000).nullable().optional(),
+    note: z.string().trim().max(500).nullable().optional(),
+  })
+  .refine((d) => d.tirages < 0 || d.origine, { message: MESSAGE_ORIGINE, path: ["origine"] })
+  .refine((d) => d.tirages < 0 || d.origine !== "VENDU" || d.prixCents != null, { message: MESSAGE_PRIX, path: ["prixCents"] });
+
+// POST /api/cartes-lieu/:id/tirages { tirages (signé), origine (ajout), prixCents (vendu), note }
+cartesLieuRouter.post(
+  "/:id/tirages",
+  requirePerm("cartes_lieu.edit"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const id = z.coerce.number().int().parse(req.params.id);
+    const d = corpsTirages.parse(req.body);
+    const restants = await prisma.$transaction(async (db) => {
+      const [verrou] = await db.$queryRaw<{ id: number }[]>`SELECT id FROM cartes_lieu WHERE id = ${id} FOR UPDATE`;
+      if (!verrou) throw new HttpError(404, "INTROUVABLE");
+      const c = await db.carteLieu.findUniqueOrThrow({ where: { id }, select: { effet: true, soldeCents: true, tiragesRestants: true } });
+      if (c.effet !== "OFFERT") throw new HttpError(400, "CARTE_DEBITE", "Une carte qui débite un solde se crédite en euros.");
+      const apres = (c.tiragesRestants ?? 0) + d.tirages;
+      if (apres < 0) throw new HttpError(400, "TIRAGES_NEGATIFS", "Le retrait dépasse les tirages restants du forfait.");
+      await db.carteLieu.update({ where: { id }, data: { tiragesRestants: apres } });
+      const ajout = d.tirages > 0;
+      await db.mouvementCarteLieu.create({
+        data: {
+          carteId: id,
+          montantCents: ajout && d.origine === "VENDU" ? (d.prixCents ?? 0) : 0,
+          soldeApresCents: c.soldeCents,
+          tirages: d.tirages,
+          tiragesApres: apres,
+          origine: ajout ? d.origine! : null,
+          note: d.note || null,
+          parId: parDe(req),
+        },
+      });
+      if (ajout) await demarrerValidite(db, [id]);
+      return apres;
+    });
+    res.json({ tiragesRestants: restants });
   })
 );
 
@@ -1113,6 +1197,7 @@ cartesLieuRouter.post(
           activeeParId: null,
           soldeCents: a.soldeCents,
           soldeOffertCents: a.soldeOffertCents,
+          tiragesRestants: a.tiragesRestants,
           notes: a.notes,
         };
 
@@ -1120,7 +1205,7 @@ cartesLieuRouter.post(
         let nouvelle: { id: number; numero: number };
         if (existante) {
           if (existante.id === id) throw new HttpError(400, "MEME_CARTE", "Choisissez une autre carte que celle à remplacer.");
-          if (existante.lieuId != null || existante.desactiveLe || existante.soldeCents > 0 || existante.remplaceeParId || existante.remplace)
+          if (existante.lieuId != null || existante.desactiveLe || existante.soldeCents > 0 || (existante.tiragesRestants ?? 0) > 0 || existante.remplaceeParId || existante.remplace)
             throw new HttpError(409, "NOUVELLE_INDISPONIBLE", `La carte ${formatNumero(existante.numero)} doit être en stock, active, sans solde et jamais utilisée pour un remplacement.`);
           await db.$queryRaw`SELECT id FROM cartes_lieu WHERE id = ${existante.id} FOR UPDATE`;
           nouvelle = await db.carteLieu.update({ where: { id: existante.id }, data: reglages, select: { id: true, numero: true } });
@@ -1131,8 +1216,16 @@ cartesLieuRouter.post(
 
         await db.carteLieu.update({
           where: { id },
-          data: { soldeCents: 0, soldeOffertCents: 0, desactiveLe: a.desactiveLe ?? new Date(), remplaceeParId: nouvelle.id, motifRemplacement: d.motif },
+          data: { soldeCents: 0, soldeOffertCents: 0, tiragesRestants: a.tiragesRestants == null ? null : 0, desactiveLe: a.desactiveLe ?? new Date(), remplaceeParId: nouvelle.id, motifRemplacement: d.motif },
         });
+        if (a.tiragesRestants) {
+          await db.mouvementCarteLieu.create({
+            data: { carteId: id, montantCents: 0, soldeApresCents: 0, tirages: -a.tiragesRestants, tiragesApres: 0, note: `Carte ${motif}, forfait reporté sur ${formatNumero(nouvelle.numero)}`, parId: parDe(req) },
+          });
+          await db.mouvementCarteLieu.create({
+            data: { carteId: nouvelle.id, montantCents: 0, soldeApresCents: 0, tirages: a.tiragesRestants, tiragesApres: a.tiragesRestants, origine: "REPORT", note: `Forfait reporté de ${formatNumero(a.numero)} (carte ${motif})`, parId: parDe(req) },
+          });
+        }
         if (a.effet === "DEBITE" && a.soldeCents > 0) {
           await db.mouvementCarteLieu.create({
             data: { carteId: id, montantCents: -a.soldeCents, soldeApresCents: 0, note: `Carte ${motif}, solde reporté sur ${formatNumero(nouvelle.numero)}`, parId: parDe(req) },
@@ -1143,7 +1236,7 @@ cartesLieuRouter.post(
         }
         await tracer(db, [id], "REMPLACEE", parDe(req), { numero: formatNumero(nouvelle.numero), motif: d.motif });
         await tracer(db, [nouvelle.id], "REMPLACE", parDe(req), { numero: formatNumero(a.numero), motif: d.motif, lieuId: a.lieuId });
-        return { id: nouvelle.id, numero: formatNumero(nouvelle.numero), soldeCents: a.effet === "DEBITE" ? a.soldeCents : 0 };
+        return { id: nouvelle.id, numero: formatNumero(nouvelle.numero), soldeCents: a.effet === "DEBITE" ? a.soldeCents : 0, tiragesRestants: a.tiragesRestants };
       });
       res.json(r);
     } catch (e) {
