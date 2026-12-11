@@ -7,7 +7,7 @@ const v = (statut: string, montantTtcCents: number, extra: Record<string, unknow
   test: false,
   montantTtcCents,
   moyenPaiement: "SANS_CONTACT",
-  nbTirages: 3 as number | null,
+  nbTirages: 3,
   ...extra,
 });
 const MIN = 60_000;
@@ -42,7 +42,7 @@ describe("ventes d'une séance", () => {
       { cle: "a", ...v("ACCEPTEE", 900) },
       { cle: "b", ...v("EXPIREE", 1400) },
     ]);
-    expect(c.get("a")).toEqual({ montantTtcCents: 900, paiements: 1, moyenPaiement: "SANS_CONTACT" });
+    expect(c.get("a")).toEqual({ montantTtcCents: 900, paiements: 1, moyenPaiement: "SANS_CONTACT", tirages: 3 });
     expect(c.has("b")).toBe(false);
     expect(cumulerVentes([{ cle: 1, ...v("ACCEPTEE", 900) }], true).get(1)?.approximatif).toBe(true);
   });

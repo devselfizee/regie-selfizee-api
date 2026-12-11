@@ -114,12 +114,17 @@ export interface VenteSeance {
   montantTtcCents: number;
   paiements: number;
   moyenPaiement: string;
+  /** Tirages payés (nb_tirages des ventes, « +1 » compris ; 0 pour un achat numérique seul) */
+  tirages: number;
   /** Rapprochée par borne et heure, faute de lien entre la vente et la séance */
   approximatif?: boolean;
 }
 
 /** Cumul des vraies ventes, par clé (photo_uuid ou id de média) ; les tentatives sans réponse, refusées, annulées ne comptent pas */
-export function cumulerVentes<K>(ventes: { cle: K; statut: string; test: boolean; montantTtcCents: number; moyenPaiement: string }[], approximatif = false): Map<K, VenteSeance> {
+export function cumulerVentes<K>(
+  ventes: { cle: K; statut: string; test: boolean; montantTtcCents: number; moyenPaiement: string; nbTirages: number }[],
+  approximatif = false
+): Map<K, VenteSeance> {
   const resultat = new Map<K, VenteSeance>();
   for (const v of ventes) {
     if (!estVenteReelle(v)) continue;
@@ -127,7 +132,15 @@ export function cumulerVentes<K>(ventes: { cle: K; statut: string; test: boolean
     if (s) {
       s.montantTtcCents += v.montantTtcCents;
       s.paiements++;
-    } else resultat.set(v.cle, { montantTtcCents: v.montantTtcCents, paiements: 1, moyenPaiement: v.moyenPaiement, ...(approximatif ? { approximatif: true } : {}) });
+      s.tirages += v.nbTirages;
+    } else
+      resultat.set(v.cle, {
+        montantTtcCents: v.montantTtcCents,
+        paiements: 1,
+        moyenPaiement: v.moyenPaiement,
+        tirages: v.nbTirages,
+        ...(approximatif ? { approximatif: true } : {}),
+      });
   }
   return resultat;
 }

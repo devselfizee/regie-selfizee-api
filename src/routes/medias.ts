@@ -47,6 +47,8 @@ const filtresSchema = z.object({
   tests: z.enum(["0", "1"]).optional(),
   // Comme la galerie de BoothPay : seulement les séances payées, ou seulement celles sans vente
   vente: z.enum(["payee", "sans"]).optional(),
+  // Retour du 11/12 (« voir les photos achetées et imprimées ») : séances imprimées, ou payées avec des tirages pas sortis
+  impression: z.enum(["imprimee", "manquants"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   parPage: z.coerce.number().int().min(1).max(96).default(48),
 });
@@ -88,26 +90,31 @@ function filtresCommuns(f: z.infer<typeof filtresSchema>): Prisma.MediaWhereInpu
 }
 
 /**
- * Une page de médias, les plus récents d'abord, chacun avec sa vente et son lieu ; `ventes` : séances payées et montant
- * sur les filtres (hors filtre vente) ; `types` : les types présents (choix du filtre). `portee` : les ventes à relier.
+ * Une page de médias, les plus récents d'abord, chacun avec sa vente, son impression et son lieu ; `ventes` : séances
+ * payées, montant et séances aux tirages manquants sur les filtres (hors filtres vente et impression) ; `types` : les
+ * types présents (choix du filtre). `portee` : les ventes à relier.
  */
 async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtresSchema>, portee: Prisma.TransactionWhereInput) {
-  const payees = await seancesPayees(base, portee);
+  const uuidsBase = (await prisma.media.findMany({ where: { ...base, photoUuid: { not: null } }, select: { photoUuid: true }, distinct: ["photoUuid"] })).map((m) => m.photoUuid!);
+  const payees = await seancesPayees(uuidsBase, portee);
   // Médias sans vente reliée à leur séance : vente de la même borne juste après la prise de vue (approximatif)
   const approches = new Map([...(await ventesParBorneEtHeure(base, payees, portee))].map(([id, r]) => [id, r.seance]));
+  const venteDe = (m: { id: bigint; photoUuid: string | null }) => (m.photoUuid && payees.get(m.photoUuid)) || approches.get(m.id) || null;
+  const manquants = await seancesAuxTiragesManquants(payees, approches, venteDe);
   // Séances payées et montant sur les filtres choisis (sans le filtre vente) : une séance compte une fois
   const ventes = {
     seancesPayees: payees.size + approches.size,
     montantTtcCents: [...payees.values(), ...approches.values()].reduce((t, v) => t + v.montantTtcCents, 0),
+    tiragesManquants: manquants.seances,
   };
   const uuidsPayes = [...payees.keys()];
   const idsApproches = [...approches.keys()];
-  const where: Prisma.MediaWhereInput =
-    f.vente === "payee"
-      ? { AND: [base, { OR: [{ photoUuid: { in: uuidsPayes } }, { id: { in: idsApproches } }] }] }
-      : f.vente === "sans"
-        ? { AND: [base, { OR: [{ photoUuid: null }, { photoUuid: { notIn: uuidsPayes } }] }, { id: { notIn: idsApproches } }] }
-        : base;
+  const conditions: Prisma.MediaWhereInput[] = [base];
+  if (f.vente === "payee") conditions.push({ OR: [{ photoUuid: { in: uuidsPayes } }, { id: { in: idsApproches } }] });
+  if (f.vente === "sans") conditions.push({ OR: [{ photoUuid: null }, { photoUuid: { notIn: uuidsPayes } }] }, { id: { notIn: idsApproches } });
+  if (f.impression === "imprimee") conditions.push({ OR: [{ nbTirages: { gt: 0 } }, { photoUuid: { in: await seancesImprimees(uuidsBase) } }] });
+  if (f.impression === "manquants") conditions.push({ OR: [{ photoUuid: { in: manquants.uuids } }, { id: { in: manquants.ids } }] });
+  const where: Prisma.MediaWhereInput = conditions.length > 1 ? { AND: conditions } : base;
   const { typeMedia: _type, ...sansType } = base;
   const [total, lignes, types] = await Promise.all([
     prisma.media.count({ where }),
@@ -121,6 +128,7 @@ async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtre
     }),
     prisma.media.groupBy({ by: ["typeMedia"], where: sansType, _count: { _all: true }, orderBy: { _count: { typeMedia: "desc" } } }),
   ]);
+  const impressions = await impressionsDesMedias(lignes, (m) => venteDe(m)?.tirages ?? 0);
   return {
     total,
     page: f.page,
@@ -131,10 +139,87 @@ async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtre
       lignes.map(async (m) => ({
         ...(await versClient(m)),
         lieu: m.lieu,
-        venteSeance: (m.photoUuid && payees.get(m.photoUuid)) || approches.get(m.id) || null,
+        venteSeance: venteDe(m),
+        impression: impressions.get(m.id) ?? null,
       }))
     ),
   };
+}
+
+type MediaImpression = { id: bigint; photoUuid: string | null; nbTirages: number | null; numeriqueSeul: boolean };
+
+/** Impression de la séance d'un média : tirages partis à l'imprimante (null : rien ne le dit) et tirages payés non imprimés. */
+interface Impression {
+  tirages: number | null;
+  manquants: number;
+}
+
+/**
+ * Impression des séances de ces médias (retour du 11/12 : voir les photos achetées et imprimées, et celles qui ne l'ont
+ * pas été). Tirages imprimés : le plus grand du count_print des JSON de la séance (photo, vidéo… : la borne y met les
+ * tirages de la séance ; BoothPay le lit de même) et des tirages partis à l'imprimante de son parcours ; null si aucun
+ * ne le dit (JSON pas reçu, borne sans parcours). Tirages manquants : tirages payés (`tiragesPayes`) moins imprimés,
+ * pour une séance dont l'impression est connue et qui n'est pas un achat numérique seul. Un tirage parti à l'imprimante
+ * mais pas sorti (bourrage, plus de papier) compte comme imprimé : la borne ne le dit pas encore (demandé le 11/12).
+ */
+async function impressionsDesMedias(medias: MediaImpression[], tiragesPayes: (m: MediaImpression) => number): Promise<Map<bigint, Impression>> {
+  const uuids = [...new Set(medias.flatMap((m) => (m.photoUuid ? [m.photoUuid] : [])))];
+  const seances = new Map<string, { tirages: number | null; numerique: boolean }>();
+  const noter = (uuid: string, tirages: number | null, numerique = false) => {
+    const s = seances.get(uuid);
+    seances.set(uuid, {
+      tirages: tirages === null ? (s?.tirages ?? null) : Math.max(s?.tirages ?? 0, tirages),
+      numerique: (s?.numerique ?? false) || numerique,
+    });
+  };
+  if (uuids.length) {
+    const [autres, parcours] = await Promise.all([
+      prisma.media.findMany({ where: { photoUuid: { in: uuids } }, select: { photoUuid: true, nbTirages: true, numeriqueSeul: true } }),
+      prisma.parcours.findMany({ where: { photoUuid: { in: uuids } }, select: { photoUuid: true, tirages: true } }),
+    ]);
+    for (const a of autres) noter(a.photoUuid!, a.nbTirages, a.numeriqueSeul);
+    for (const p of parcours) noter(p.photoUuid!, p.tirages);
+  }
+  const resultat = new Map<bigint, Impression>();
+  for (const m of medias) {
+    const s = (m.photoUuid && seances.get(m.photoUuid)) || { tirages: m.nbTirages, numerique: m.numeriqueSeul };
+    const manquants = s.tirages === null || s.numerique ? 0 : Math.max(0, tiragesPayes(m) - s.tirages);
+    resultat.set(m.id, { tirages: s.tirages, manquants });
+  }
+  return resultat;
+}
+
+/**
+ * Séances payées dont des tirages payés ne sont pas sortis (aucun, ou une partie) : photo_uuid des séances payées par
+ * leur lien, ids des médias payés par l'heure, et nombre de séances. Cherchées parmi toutes les séances payées.
+ */
+async function seancesAuxTiragesManquants(
+  payees: Map<string, VenteSeance>,
+  approches: Map<bigint, VenteSeance>,
+  venteDe: (m: { id: bigint; photoUuid: string | null }) => VenteSeance | null
+): Promise<{ uuids: string[]; ids: bigint[]; seances: number }> {
+  const uuidsPayes = [...payees].flatMap(([u, v]) => (v.tirages > 0 ? [u] : []));
+  const idsApproches = [...approches].flatMap(([id, v]) => (v.tirages > 0 ? [id] : []));
+  if (!uuidsPayes.length && !idsApproches.length) return { uuids: [], ids: [], seances: 0 };
+  const medias = await prisma.media.findMany({
+    where: { OR: [{ photoUuid: { in: uuidsPayes } }, { id: { in: idsApproches } }] },
+    select: { id: true, photoUuid: true, nbTirages: true, numeriqueSeul: true },
+  });
+  const impressions = await impressionsDesMedias(medias, (m) => venteDe(m)?.tirages ?? 0);
+  const enDefaut = medias.filter((m) => (impressions.get(m.id)?.manquants ?? 0) > 0);
+  const uuids = [...new Set(enDefaut.flatMap((m) => (m.photoUuid && payees.has(m.photoUuid) ? [m.photoUuid] : [])))];
+  const ids = enDefaut.filter((m) => approches.has(m.id)).map((m) => m.id);
+  return { uuids, ids, seances: new Set(enDefaut.map((m) => m.photoUuid ?? `id:${m.id}`)).size };
+}
+
+/** photo_uuid des séances imprimées parmi celles-ci : un média de la séance avec un count_print, ou des tirages au parcours. */
+async function seancesImprimees(uuids: string[]): Promise<string[]> {
+  if (!uuids.length) return [];
+  const [medias, parcours] = await Promise.all([
+    prisma.media.findMany({ where: { photoUuid: { in: uuids }, nbTirages: { gt: 0 } }, select: { photoUuid: true }, distinct: ["photoUuid"] }),
+    prisma.parcours.findMany({ where: { photoUuid: { in: uuids }, tirages: { gt: 0 } }, select: { photoUuid: true }, distinct: ["photoUuid"] }),
+  ]);
+  return [...new Set([...medias, ...parcours].map((m) => m.photoUuid!))];
 }
 
 /**
@@ -213,8 +298,7 @@ async function ventesParBorneEtHeure(
  * 100 %, sans moyen de paiement) n'est pas payée (retour du 13/11 : « Payée · 0,00 € ») ; une tentative sans réponse
  * du terminal non plus.
  */
-async function seancesPayees(base: Prisma.MediaWhereInput, portee: Prisma.TransactionWhereInput): Promise<Map<string, VenteSeance>> {
-  const uuids = (await prisma.media.findMany({ where: { ...base, photoUuid: { not: null } }, select: { photoUuid: true }, distinct: ["photoUuid"] })).map((m) => m.photoUuid!);
+async function seancesPayees(uuids: string[], portee: Prisma.TransactionWhereInput): Promise<Map<string, VenteSeance>> {
   const ventes = await ventesDesSeances(uuids, { ...portee, ...VENTE_REELLE });
   return cumulerVentes(ventes.map((v) => ({ ...v, cle: v.photoUuid })));
 }
@@ -445,6 +529,8 @@ mediasRouter.get(
       envoyes: inscriptions.filter((i) => i.livraisons.some((l) => l.etat === "ENVOYE")).length,
       enAttente: inscriptions.filter((i) => !i.livraisons.some((l) => l.etat === "ENVOYE") && i.livraisons.some((l) => l.etat === "A_ENVOYER" || l.etat === "EN_ATTENTE_MEDIA")).length,
     };
+    // Tirages de la séance partis à l'imprimante, et tirages payés qui n'en sont pas sortis (comme dans la liste)
+    const impression = (await impressionsDesMedias([m], () => (trouvee?.paiements ? (trouvee.nbTirages ?? 0) : 0))).get(m.id) ?? null;
     // Page souvenir de la séance : la base du QR imprimé, avec le jeton code d'événement + « - » + photo_uuid
     res.json({
       ...(await versClient(m)),
@@ -459,6 +545,9 @@ mediasRouter.get(
       // JSON de la séance : ABSENT (PikCloud n'a envoyé que la photo), A_TELECHARGER, TELECHARGE ou ERREUR
       dataStatut: m.dataStatut,
       numeriqueSeul: m.numeriqueSeul,
+      impression,
+      // Imprimante du premier tirage (bornes récentes) : modèle, sinon file d'impression
+      imprimante: m.printerModel ?? m.printerQueue ?? null,
       envois,
       vente,
       parcours,

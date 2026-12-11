@@ -175,6 +175,77 @@ describe("galerie : liste du lieu", () => {
   });
 });
 
+// Retour du 11/12 : voir les photos achetées et imprimées, et celles payées dont le tirage n'est pas sorti. Tirages
+// imprimés : count_print des JSON de la séance, ou tirages du parcours ; tirages payés : nb_tirages des ventes réelles.
+describe("galerie : impression des séances", () => {
+  const liste = async (filtres = "") => (await admin.get(`/api/lieux/${lieuA}/medias${filtres}`).expect(200)).body;
+  const impressionDe = (body: { medias: { uuid: string; impression: unknown }[] }, nom: string) => body.medias.find((m) => m.uuid === ids[nom])?.impression;
+  const filtre = async (filtres: string) => noms({ body: await liste(filtres) });
+
+  it("imprimée : tirages de la séance ; sans JSON ni parcours, inconnue ; filtre « imprimées »", async () => {
+    const r = await liste();
+    expect(impressionDe(r, "photo1")).toEqual({ tirages: 2, manquants: 0 });
+    expect(impressionDe(r, "multi2")).toEqual({ tirages: null, manquants: 0 });
+    expect(r.medias.find((m: { uuid: string }) => m.uuid === ids.photo1).venteSeance).toMatchObject({ montantTtcCents: 500, tirages: 2 });
+    expect(r.ventes).toMatchObject({ seancesPayees: 2, tiragesManquants: 0 });
+    expect(await filtre("?impression=imprimee")).toEqual(["photo1"]);
+    expect(await filtre("?impression=manquants")).toEqual([]);
+    // La vidéo de la même séance, sans count_print dans son JSON : imprimée avec la séance
+    await media("video8", { lieuId: lieuA, evtId: evtA, code: "RAAA", type: "video", datePhoto: "2026-11-04T21:00:00Z", fichier: "video", photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53" });
+    const v = await liste("?impression=imprimee");
+    expect(noms({ body: v })).toEqual(expect.arrayContaining(["photo1", "video8"]));
+    expect(impressionDe(v, "video8")).toEqual({ tirages: 2, manquants: 0 });
+    await admin.get(`/api/lieux/${lieuA}/medias?impression=erreur`).expect(400);
+  });
+
+  it("payée, pas imprimée : tirages manquants, dans la liste, le compteur, le filtre et la fiche", async () => {
+    await prisma.media.update({ where: { uuid: ids.photo1 }, data: { nbTirages: 0 } });
+    const r = await liste();
+    expect(impressionDe(r, "photo1")).toEqual({ tirages: 0, manquants: 2 });
+    expect(r.ventes.tiragesManquants).toBe(1);
+    expect(await filtre("?impression=manquants")).toEqual(["photo1"]);
+    expect(await filtre("?impression=manquants&vente=sans")).toEqual([]);
+    expect(await filtre("?impression=imprimee")).toEqual([]);
+    expect((await admin.get(`/api/medias/${ids.photo1}`).expect(200)).body).toMatchObject({ impression: { tirages: 0, manquants: 2 }, imprimante: null });
+
+    // Une partie seulement : 1 tirage sorti sur 2 payés
+    await prisma.media.update({ where: { uuid: ids.photo1 }, data: { nbTirages: 1, printerModel: "DNP DS620" } });
+    expect(impressionDe(await liste(), "photo1")).toEqual({ tirages: 1, manquants: 1 });
+    expect((await admin.get(`/api/medias/${ids.photo1}`).expect(200)).body.imprimante).toBe("DNP DS620");
+
+    // Achat numérique seul : rien à imprimer
+    await prisma.media.update({ where: { uuid: ids.photo1 }, data: { nbTirages: 0, numeriqueSeul: true } });
+    expect(impressionDe(await liste(), "photo1")).toEqual({ tirages: 0, manquants: 0 });
+  });
+
+  it("le parcours de la séance dit aussi les tirages partis à l'imprimante", async () => {
+    await prisma.media.update({ where: { uuid: ids.photo1 }, data: { nbTirages: null } });
+    const lot = await prisma.importLot.create({ data: { source: "API", type: "PARCOURS", payloadSha256: "3".repeat(64), payload: {}, statut: "OK" } });
+    const debut = new Date("2026-11-04T20:59:00Z");
+    const p = await prisma.parcours.create({
+      data: {
+        borneId: borneS12, parcoursId: "S12-20261104-IMPR01", importId: lot.id, lieuId: lieuA, evenement: "RAAA", kit: "nightlife",
+        photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53", debut, fin: new Date(debut.getTime() + 90_000), jourLocal: new Date("2026-11-04T00:00:00Z"),
+        heureLocale: 22, dureeS: 90, issue: "validee", etapes: {}, photos: 1, tirages: 0, brut: {},
+      },
+    });
+    expect(impressionDe(await liste(), "photo1")).toEqual({ tirages: 0, manquants: 2 });
+    await prisma.parcours.update({ where: { id: p.id }, data: { tirages: 2 } });
+    expect(impressionDe(await liste(), "photo1")).toEqual({ tirages: 2, manquants: 0 });
+    expect(await filtre("?impression=imprimee")).toEqual(["photo1"]);
+  });
+
+  it("séance payée rapprochée par l'heure : ses tirages manquants aussi", async () => {
+    // multi2 n'a pas de photo_uuid : T2 (2 tirages), payée 3 minutes après sur la même borne
+    await prisma.media.update({ where: { uuid: ids.multi2 }, data: { nbTirages: 0 } });
+    const r = await liste();
+    expect(impressionDe(r, "multi2")).toEqual({ tirages: 0, manquants: 2 });
+    expect(r.ventes.tiragesManquants).toBe(1);
+    expect(await filtre("?impression=manquants")).toEqual(["multi2"]);
+    expect(await filtre("?impression=manquants&vente=payee")).toEqual(["multi2"]);
+  });
+});
+
 describe("galerie : droits", () => {
   it("commercial : ses lieux seulement ; partenaire : son lieu ; technicien : rien", async () => {
     expect((await alice.get(`/api/lieux/${lieuA}/medias`).expect(200)).body.total).toBe(4);
