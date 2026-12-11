@@ -117,3 +117,6 @@ sa raison et son heure, visibles sur la fiche de la carte.
   validité. La nouvelle est une carte en stock (par son numéro) ou une carte passée à une borne. Le crédit reporté a
   l'origine « Report » : déjà compté à la vente, il n'entre pas dans le CA. Une annulation de borne qui arrive après le
   remplacement est rendue à la nouvelle carte. Côté borne, rien ne change.
+- **Commissions** (avenant « gestion des cartes », § 4 bis) : la vente payée par carte compte pour le lieu de la borne,
+  comme une carte bancaire, **sauf la part prise sur du crédit offert** (bonus, promotion, test), retirée de la base de
+  calcul et dite dans le détail du relevé. La prime d'apport du lieu d'origine attend la décision de l'exploitant.
