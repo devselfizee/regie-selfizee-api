@@ -288,3 +288,11 @@ export async function photosPrisesParcours(f: Filtres): Promise<number | null> {
     SELECT count(*) nb, count(*) FILTER (WHERE (p.etapes ->> 'photo') IS NOT NULL) photos ${FROM} WHERE ${conditions(f)}`;
   return n(r.nb) ? n(r.photos) : null;
 }
+
+/** Photos prises par jour d'après les parcours : seulement les jours qui ont reçu des parcours (récap jour par jour). */
+export async function photosPrisesParcoursParJour(f: Filtres): Promise<Map<string, number>> {
+  const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
+    SELECT p.jour_local jour, count(*) FILTER (WHERE (p.etapes ->> 'photo') IS NOT NULL) photos
+    ${FROM} WHERE ${conditions(f)} GROUP BY 1`;
+  return new Map(rows.map((r) => [ymd(r.jour as Date), n(r.photos)]));
+}
