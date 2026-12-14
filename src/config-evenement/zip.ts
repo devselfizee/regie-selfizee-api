@@ -45,7 +45,11 @@ function horodatageUpdate(d: Date): string {
   return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}:${p.second}`;
 }
 
-/** Zone dessinée bornée à l'image du kit (le cadre de la planche fait 1843 px de haut, son ROI 1844). */
+/**
+ * Zone dessinée bornée à l'image du kit : garde-fou, les images du kit ont les dimensions de leur page
+ * (tests/composition-cadres.test.ts). Jusqu'au 14/12/2026 le cadre de la planche faisait 1843 px de haut pour un ROI
+ * de 1844 : un cadre du studio y était écrasé d'une ligne et la borne recevait un gabarit en 1240×1843.
+ */
 async function roiDans(image: Buffer, roi: Roi): Promise<Roi> {
   const { width = 0, height = 0 } = await sharp(image).metadata();
   const x = Math.min(roi.x, width);
