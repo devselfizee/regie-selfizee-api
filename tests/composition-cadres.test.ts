@@ -367,3 +367,65 @@ describe("zones photo et trous du cadre", () => {
     expect(r.shoots).toEqual([{ id: 0, width: 438, height: 460 }]);
   });
 });
+
+// Dimensions du kit (retour du boss, 14/12/2026 : des gabarits d'événements en 1240×1843 au lieu de 1240×1844).
+// Le cadre et l'aperçu de la planche du kit faisaient 1843 px de haut pour une page annoncée en 1844 : un cadre
+// dessiné au studio y était écrasé d'une ligne, et la borne recevait un cadre plus court que sa page. Chaque
+// image du kit doit avoir les dimensions de la page de son gabarit (10x15 : 1240×1844 ; 15x20 de la « photo +
+// deux cartes » : 2436×1844).
+describe("kit : chaque cadre a les dimensions de sa page", () => {
+  const PAGES: Record<keyof typeof kit, [number, number]> = {
+    bandelette: [1240, 1844],
+    "bandelette-couchee": [1240, 1844],
+    pola: [1240, 1844],
+    planche: [1240, 1844],
+    carte: [2436, 1844],
+    paysage: [1844, 1240],
+  };
+  const dimensions = async (chemin: string) => {
+    const { width, height } = await sharp(readFileSync(new URL(`../modeles/evenement-nightlife/${chemin}`, import.meta.url))).metadata();
+    return [width, height];
+  };
+
+  it("aucun gabarit du kit n'est oublié", () => {
+    expect(Object.keys(PAGES).sort()).toEqual(Object.keys(kit).sort());
+  });
+
+  it.each(Object.entries(PAGES))("%s : cadre aux dimensions de la page, zones dedans, aperçu de la zone visible", async (nom, [largeur, hauteur]) => {
+    const g = kit[nom as keyof typeof kit];
+    expect(await dimensions(g.overlay)).toEqual([largeur, hauteur]);
+    // L'aperçu couvre la page, ou seulement la zone visible (photo + deux cartes)
+    const roi = g.previewROI;
+    expect([[largeur, hauteur], [roi.width, roi.height]]).toContainEqual(await dimensions(g.preview));
+    for (const z of [roi, ...g.holes, ...(g.qrHoles ?? [])]) {
+      expect(z.x).toBeGreaterThanOrEqual(0);
+      expect(z.y).toBeGreaterThanOrEqual(0);
+      expect(z.x + z.width).toBeLessThanOrEqual(largeur);
+      expect(z.y + z.height).toBeLessThanOrEqual(hauteur);
+    }
+  });
+
+  it("zip : une planche dessinée au studio sort en 1240×1844, sans être écrasée d'une ligne", async () => {
+    const r = reglagesParDefaut({ enseigne: "La Ruche", ville: "Trégueux", dateInstallation: new Date("2026-10-06T00:00:00Z") });
+    r.gabarits = { choisis: [{ id: "planche", gabarit: "planche" }], accueil: ["planche"] };
+    const maintenant = new Date("2026-12-14T10:00:00Z");
+    const canvas = JSON.stringify({
+      width: 1240,
+      height: 1844,
+      objects: [0, 1, 2, 3].map((i) => ({ type: "Rect", originX: "left", originY: "top", left: 40 + (i % 2) * 600, top: 100 + (i >> 1) * 600, width: 560, height: 560, _isShootZone: true, _shootIndex: i + 1 })),
+    });
+    // Rendu du studio : rouge, sa dernière ligne en bleu (elle doit rester la dernière ligne du cadre)
+    const bleu = await sharp({ create: { width: 1240, height: 1, channels: 4, background: { r: 0, g: 0, b: 255, alpha: 1 } } }).png().toBuffer();
+    const png = await sharp({ create: { width: 1240, height: 1844, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } }).composite([{ input: bleu, left: 0, top: 1843 }]).png().toBuffer();
+    const cadres = [{ compositionId: "planche", canvas, image: `data:image/png;base64,${png.toString("base64")}`, formatId: "polaroid-multishoot" }];
+    const config = genererConfig({ code: "RA7K", motDePasseTableau: "MDP23456", reglages: r, horaires: [], maintenant, cadres });
+    expect(config.compositions[0].previewROI).toEqual({ x: 0, y: 0, width: 1240, height: 1844 });
+    const zip = await JSZip.loadAsync(await genererZip({ config, modele: lireModele(), reglages: r, cadres, maintenant }));
+    const cadre = await zip.file("Frames/multiShoot_frame.png")!.async("nodebuffer");
+    expect(await sharp(cadre).metadata()).toMatchObject({ width: 1240, height: 1844 });
+    const pixel = async (x: number, y: number) => [...(await sharp(cadre).ensureAlpha().extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer())];
+    expect(await pixel(620, 1842)).toEqual([255, 0, 0, 255]);
+    expect(await pixel(620, 1843)).toEqual([0, 0, 255, 255]);
+    expect(await sharp(await zip.file("Frames/multiShoot_preview.jpg")!.async("nodebuffer")).metadata()).toMatchObject({ width: 1240, height: 1844, format: "jpeg" });
+  }, 60_000);
+});
