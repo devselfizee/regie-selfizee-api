@@ -16,9 +16,10 @@ utilisateursRouter.get(
   "/moi",
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const u = req.utilisateur!;
-    // Ses lieux (client) avec leur nom : le menu « Mon lieu » / « Mes lieux » sans le droit de voir la liste
+    // Ses lieux (client) avec leur nom : le menu « Mon lieu » / « Mes lieux » sans le droit de voir la liste ;
+    // leur parc : le filtre de parc n'apparaît que si ses lieux sont dans plusieurs parcs (retour de Sébastien du 14/12)
     const lieux = u.lieuIds.length
-      ? await prisma.lieu.findMany({ where: { id: { in: u.lieuIds }, supprimeLe: null }, select: { id: true, enseigne: true }, orderBy: { enseigne: "asc" } })
+      ? await prisma.lieu.findMany({ where: { id: { in: u.lieuIds }, supprimeLe: null }, select: { id: true, enseigne: true, parc: true }, orderBy: { enseigne: "asc" } })
       : [];
     // Compte client (realm « regie ») : son entreprise, et ses droits (le front n'a pas le SDK du gateway pour lui)
     const regie = estCompteRegie(req);
