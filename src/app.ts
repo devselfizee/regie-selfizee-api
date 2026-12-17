@@ -22,6 +22,7 @@ import { rapprochementRouter } from "./routes/rapprochement.js";
 import { previsionsRouter } from "./routes/previsions.js";
 import { prospectsRouter } from "./routes/prospects.js";
 import { ventesRouter } from "./routes/ventes.js";
+import { assistanceRouter } from "./routes/assistance.js";
 import { cartesTestRouter } from "./routes/cartesTest.js";
 import { codesRemiseRouter } from "./routes/codesRemise.js";
 import { cartesLieuRouter } from "./routes/cartesLieu.js";
@@ -36,6 +37,8 @@ import { coutsBornesRouter, coutsRouter, interventionsRouter, rentabiliteRouter 
 import { mesPhotosRouter } from "./routes/mesPhotos.js";
 import { synchroPikcloudRouter } from "./routes/synchroPikcloud.js";
 import { souvenirRouter } from "./routes/souvenir.js";
+import { cartesPublicRouter } from "./routes/cartesPublic.js";
+import { webhookStripeRouter } from "./routes/webhookStripe.js";
 import { webhookMailjetRouter } from "./routes/webhookMailjet.js";
 import { rgpdRouter } from "./routes/rgpd.js";
 import { modelesMailRouter } from "./routes/modelesMail.js";
@@ -102,6 +105,14 @@ export function creerApp() {
     mesPhotosRouter
   );
 
+  // Page de l'invité d'une carte du lieu (/c/<jeton>, sans connexion) : crédit, passages, message à l'assistance
+  app.use(
+    "/public/v1/cartes",
+    cors({ origin: process.env.CORS_ORIGIN?.split(",").map((s) => s.trim()) ?? "*" }),
+    express.json({ limit: "8kb" }),
+    cartesPublicRouter
+  );
+
   // Page souvenir (myevent.selfizee.fr) : séances et codes pour son serveur (secret partagé), visuels sur URL signée
   app.use("/souvenir/v1", express.json({ limit: "8kb" }), souvenirRouter);
 
@@ -119,6 +130,8 @@ export function creerApp() {
   // Webhook PikCloud : médias des séances, secret partagé X-Synchro-Token, pas de CORS (machine à machine)
   app.use("/webhooks/v1/pikcloud", express.json({ limit: "64kb" }), synchroPikcloudRouter);
   // Webhook Mailjet : rebonds des mails de la page souvenir, clé partagée dans l'URL (?cle=MAILJET_WEBHOOK_SECRET)
+  // Stripe : recharge en ligne des cartes du lieu (corps brut, signature vérifiée dans le routeur)
+  app.use("/webhooks/v1/stripe", webhookStripeRouter);
   app.use("/webhooks/v1/mailjet", express.json({ limit: "1mb" }), webhookMailjetRouter);
 
   // Cadres du studio : rendu PNG + JSON Fabric avec ses illustrations, jusqu'à 25 Mo (lu avant la limite générale)
@@ -199,6 +212,8 @@ export function creerApp() {
   app.use("/api/previsions", requirePerm("ventes.view"), previsionsRouter);
   app.use("/api/prospects", requirePerm("prospects.view"), prospectsRouter);
   app.use("/api/ventes", requirePerm("paiements.view"), ventesRouter);
+  // Assistance aux invités : fiche d'une séance (débité ou non, impression, état de la borne), en lecture seule
+  app.use("/api/assistance", requirePerm("paiements.view"), assistanceRouter);
   app.use("/api/cartes-test", requirePerm("cartes_test.edit"), cartesTestRouter);
   app.use("/api/codes-remise", requirePerm("codes_remise.view"), codesRemiseRouter);
   app.use("/api/cartes-lieu", requirePerm("cartes_lieu.view"), cartesLieuRouter);

@@ -147,12 +147,15 @@ const ENTITES: Record<string, string> = {
   lieu: "le lieu", config_evenement: "l'événement", cadre_evenement: "un cadre", transaction: "une vente", reversement: "un reversement",
   lot_codes_remise: "des codes de remise", tarifs_base: "les tarifs de base", modele_mail: "un modèle de mail", carte_test: "une carte de test",
   illustration_serie: "une série d'illustrations", illustration_lieu: "une illustration du lieu", concurrent: "les concurrents",
+  compte_client: "un compte client",
 };
 const ACTIONS: Record<string, string> = {
   CREATION: "a créé", MODIFICATION: "a modifié", SUPPRESSION: "a supprimé", PUBLICATION: "a publié", TARIFS: "a modifié les tarifs de",
   REMBOURSEMENT: "a remboursé", ENVOI_RELEVE: "a envoyé le relevé pour", RETOUR_DEFAUT: "a remis par défaut", SUPPRESSION_CODES: "a supprimé",
   EXPORT_CONTACTS_SOUVENIR: "a exporté les contacts de", IMPORT_EMPLACEMENTS: "a importé des emplacements pour", GOOGLE_EMPLACEMENTS: "a cherché sur Google",
   CATEGORISER_EMPLACEMENTS: "a catégorisé les emplacements de",
+  // Connexion d'un salarié à la place d'un compte client (middleware/utilisateur.ts)
+  CONNEXION_A_LA_PLACE: "s'est connecté à la place de", ACTION_A_LA_PLACE: "a fait une modification à la place de",
 };
 
 // Nature d'une action, pour le résumé : « Modifications · Lieux »
@@ -160,6 +163,7 @@ const NATURES_ACTION: Record<string, string> = {
   CREATION: "Créations", MODIFICATION: "Modifications", SUPPRESSION: "Suppressions", SUPPRESSION_CODES: "Suppressions", TARIFS: "Changements de tarifs",
   REMBOURSEMENT: "Remboursements", ENVOI_RELEVE: "Envois de relevés", RETOUR_DEFAUT: "Retours au par défaut", EXPORT_CONTACTS_SOUVENIR: "Exports de contacts",
   IMPORT_EMPLACEMENTS: "Imports d'emplacements", GOOGLE_EMPLACEMENTS: "Recherches Google", CATEGORISER_EMPLACEMENTS: "Catégorisations d'emplacements",
+  CONNEXION_A_LA_PLACE: "Connexions à la place d'un client", ACTION_A_LA_PLACE: "Connexions à la place d'un client",
 };
 const NATURES_ENTITE: Record<string, string> = {
   lieu: "Lieux", config_evenement: "Événements", cadre_evenement: "Cadres", transaction: "Ventes", reversement: "Reversements", lot_codes_remise: "Codes de remise",
@@ -200,7 +204,9 @@ async function audit(f: Fenetre, publications: boolean): Promise<LigneHistorique
     const e = l.entite === "config_evenement" ? evenement.get(l.entiteId) : undefined;
     const lieuLigne = e?.lieu ?? (l.entite === "lieu" ? lieu.get(l.entiteId) : undefined) ?? null;
     const qui = l.user ? `${l.user.prenom} ${l.user.nom}`.trim() : null;
-    const quoi = e ? `l'événement « ${e.habituel ? "Par défaut" : e.nom ?? "Événement"} » (${e.code})` : lieuLigne && l.entite === "lieu" ? `le lieu ${lieuLigne.enseigne}` : (ENTITES[l.entite] ?? l.entite.replace(/_/g, " "));
+    // Compte client cité (connexion à sa place) : son nom, et pour une modification la route appelée
+    const cite = l.entite === "compte_client" && l.apres && typeof l.apres === "object" ? (l.apres as { compte?: unknown; methode?: unknown; chemin?: unknown }) : null;
+    const quoi = typeof cite?.compte === "string" ? cite.compte : e ? `l'événement « ${e.habituel ? "Par défaut" : e.nom ?? "Événement"} » (${e.code})` : lieuLigne && l.entite === "lieu" ? `le lieu ${lieuLigne.enseigne}` : (ENTITES[l.entite] ?? l.entite.replace(/_/g, " "));
     const version = publications && l.apres && typeof l.apres === "object" && "version" in l.apres ? ` · version ${String((l.apres as { version: unknown }).version)}` : "";
     return {
       cle: `audit-${l.id}`,
@@ -208,7 +214,7 @@ async function audit(f: Fenetre, publications: boolean): Promise<LigneHistorique
       nature: publications ? "Publications d'événements" : natureAudit(l.action, l.entite),
       date: l.createdAt,
       titre: `${qui ?? "Quelqu'un"} ${ACTIONS[l.action] ?? l.action.toLowerCase().replace(/_/g, " ")} ${quoi}${version}`,
-      detail: null,
+      detail: typeof cite?.methode === "string" && typeof cite.chemin === "string" ? `${cite.methode} ${cite.chemin}` : null,
       ton: publications ? "ok" : l.action.startsWith("SUPPRESSION") ? "attention" : "info",
       lieu: lieuLigne,
       borne: null,

@@ -19,6 +19,17 @@ import { deplacer, ecrireBuffer, ecrireFlux, FichierTropGros, lireBuffer, suppri
 /** Taille maximale d'un zip déposé (100 Mo) ; ZIP_BOOTH_MAX_OCTETS la change (tests). */
 export const maxZipBooth = () => Number(process.env.ZIP_BOOTH_MAX_OCTETS) || 100 * 1024 * 1024;
 
+/**
+ * Plafonds du contenu une fois décompressé (revue du 03/12/2026, seuils du 10/12) : les 100 Mo portent sur le fichier
+ * envoyé, et quelques Ko de zip peuvent se décompresser en plusieurs Go (« zip piégé »), dans la mémoire de l'API au
+ * dépôt puis sur le disque des bornes. Un zip d'événement pèse quelques Mo pour une quarantaine de fichiers : 2 000
+ * fichiers et dossiers, 5 Mo pour le config.json, 350 Mo en tout. Les variables ZIP_BOOTH_MAX_* les changent (tests).
+ */
+export const maxFichiersZipBooth = () => Number(process.env.ZIP_BOOTH_MAX_FICHIERS) || 2000;
+export const maxConfigZipBooth = () => Number(process.env.ZIP_BOOTH_MAX_CONFIG_OCTETS) || 5 * 1024 * 1024;
+export const maxDecompresseZipBooth = () => Number(process.env.ZIP_BOOTH_MAX_DECOMPRESSE_OCTETS) || 350 * 1024 * 1024;
+const mo = (octets: number) => `${Math.round(octets / 1024 / 1024)} Mo`;
+
 /** Le zip déposé d'une version, dans le stockage (MEDIAS_DIR) : à part des zips Régie, un code booth peut commencer par R. */
 export const cheminZipBooth = (code: string, version: number) => `evenements-booth/${code}/v${version}.zip`;
 
@@ -50,6 +61,61 @@ export async function zipBoothPourLieu(code: string, lieuId: number): Promise<Zi
 /** Fichiers ajoutés par macOS (« Compresser ») : ignorés, et retirés d'un zip remis à la racine. */
 const ENTREE_SYSTEME = /(^|\/)(__MACOSX\/|\.DS_Store$)/;
 
+/** En-tête d'une entrée dans le répertoire central d'un zip (« PK\x01\x02 »). */
+const ENTETE_CENTRAL = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+
+/**
+ * Nombre d'entrées du zip, compté jusqu'à `max + 1` sur les en-têtes du répertoire central : avant JSZip, qui crée un
+ * objet par entrée quel que soit le nombre annoncé à la fin du fichier.
+ */
+function compterEntrees(zip: Buffer, max: number): number {
+  let n = 0;
+  for (let i = zip.indexOf(ENTETE_CENTRAL); i !== -1 && n <= max; i = zip.indexOf(ENTETE_CENTRAL, i + ENTETE_CENTRAL.length)) n++;
+  return n;
+}
+
+class TropGros extends Error {}
+
+/**
+ * Décompresse une entrée morceau par morceau et s'arrête dès que `max` octets sont dépassés (TropGros) : la taille
+ * annoncée dans le zip ne fait pas foi, seule celle mesurée compte. Rend la taille ; `recu` reçoit les morceaux.
+ */
+function decompresser(f: JSZip.JSZipObject, max: number, recu?: (morceau: Buffer) => void): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let taille = 0;
+    // internalStream : dans JSZip et sa documentation, mais oublié de ses types
+    const flux = (f as unknown as { internalStream(type: "nodebuffer"): JSZip.JSZipStreamHelper<Buffer> }).internalStream("nodebuffer");
+    flux
+      .on("data", (morceau) => {
+        taille += morceau.length;
+        if (taille > max) {
+          flux.pause();
+          reject(new TropGros());
+        } else recu?.(morceau);
+      })
+      .on("error", reject)
+      .on("end", () => resolve(taille))
+      .resume();
+  });
+}
+
+/** Refuse (400) un zip dont le contenu décompressé dépasse le plafond, ou dont un fichier ne se décompresse pas. */
+async function verifierContenuDecompresse(archive: JSZip): Promise<void> {
+  const max = maxDecompresseZipBooth();
+  let reste = max;
+  for (const f of Object.values(archive.files)) {
+    if (f.dir) continue;
+    try {
+      reste -= await decompresser(f, reste);
+    } catch (e) {
+      if (e instanceof TropGros) {
+        throw new HttpError(400, "ZIP_DECOMPRESSE_TROP_GROS", `Une fois décompressé, le contenu de ce zip dépasse ${mo(max)} : ce n'est pas un zip d'événement, la borne ne pourrait pas l'installer.`);
+      }
+      throw new HttpError(400, "ZIP_ILLISIBLE", `Le fichier « ${f.name} » de ce zip est abîmé : il ne se décompresse pas.`);
+    }
+  }
+}
+
 /** Le zip déposé, lu : son code d'événement, et le dossier unique qui le contient (zip de booth) ou null (racine). */
 export interface ZipLu {
   code: string;
@@ -62,9 +128,14 @@ export interface ZipLu {
  * Régie), en majuscules. Le config.json est attendu à la racine, comme dans les zips de la Régie, ou dans un dossier
  * unique qui contient tout, comme les zips téléchargés de booth (« D229/config.json ») : remettreALaRacine le remet
  * alors à la racine. Refus explicite (400) d'un fichier qui n'est pas un zip, sans config.json à l'un de ces endroits,
- * ou dont le config.json est illisible ou sans code : la borne le refuserait de toute façon.
+ * ou dont le config.json est illisible ou sans code : la borne le refuserait de toute façon. Refus aussi d'un zip
+ * piégé : trop d'entrées, config.json ou contenu trop gros une fois décompressé (plafonds ci-dessus).
  */
 export async function lireZipDepose(zip: Buffer): Promise<ZipLu> {
+  const maxFichiers = maxFichiersZipBooth();
+  if (compterEntrees(zip, maxFichiers) > maxFichiers) {
+    throw new HttpError(400, "ZIP_TROP_DE_FICHIERS", `Ce zip contient plus de ${maxFichiers} fichiers et dossiers : ce n'est pas un zip d'événement.`);
+  }
   let archive: JSZip;
   try {
     archive = await JSZip.loadAsync(zip);
@@ -93,13 +164,18 @@ export async function lireZipDepose(zip: Buffer): Promise<ZipLu> {
   }
   let contenu: unknown;
   try {
+    const morceaux: Buffer[] = [];
+    await decompresser(config, maxConfigZipBooth(), (m) => morceaux.push(m));
     // trimStart retire aussi l'indicateur d'ordre des octets (BOM) d'un fichier enregistré sous Windows
-    contenu = JSON.parse((await config.async("string")).trimStart());
-  } catch {
+    contenu = JSON.parse(Buffer.concat(morceaux).toString("utf8").trimStart());
+  } catch (e) {
+    if (e instanceof TropGros) throw new HttpError(400, "CONFIG_TROP_GROS", `Le config.json du zip dépasse ${mo(maxConfigZipBooth())} une fois décompressé : ce n'est pas un config.json d'événement.`);
     throw new HttpError(400, "CONFIG_ILLISIBLE", "Le config.json du zip n'est pas un JSON valide.");
   }
   const code = (contenu as { event?: { code?: unknown } } | null)?.event?.code;
   if (typeof code !== "string" || !code.trim()) throw new HttpError(400, "CODE_ABSENT", "Le config.json du zip ne porte pas de code d'événement (event.code).");
+  // Mesuré avant tout usage du contenu : remettreALaRacine décompresse tout en mémoire, la borne sur son disque
+  await verifierContenuDecompresse(archive);
   return { code: code.trim().toUpperCase(), dossier, archive };
 }
 
@@ -137,7 +213,7 @@ export async function deposerZipBooth(flux: Readable, d: DepotZipBooth): Promise
   try {
     empreinte = await ecrireFlux(attente, flux, max);
   } catch (e) {
-    if (e instanceof FichierTropGros) throw new HttpError(413, "ZIP_TROP_GROS", `Le zip dépasse ${Math.round(max / 1024 / 1024)} Mo.`);
+    if (e instanceof FichierTropGros) throw new HttpError(413, "ZIP_TROP_GROS", `Le zip dépasse ${mo(max)}.`);
     throw e;
   }
   try {

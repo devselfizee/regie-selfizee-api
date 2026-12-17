@@ -16,9 +16,10 @@ utilisateursRouter.get(
   "/moi",
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const u = req.utilisateur!;
-    // Ses lieux (client) avec leur nom : le menu « Mon lieu » / « Mes lieux » sans le droit de voir la liste
+    // Ses lieux (client) avec leur nom : le menu « Mon lieu » / « Mes lieux » sans le droit de voir la liste ;
+    // leur parc : le filtre de parc n'apparaît que si ses lieux sont dans plusieurs parcs (retour de Sébastien du 14/12)
     const lieux = u.lieuIds.length
-      ? await prisma.lieu.findMany({ where: { id: { in: u.lieuIds }, supprimeLe: null }, select: { id: true, enseigne: true }, orderBy: { enseigne: "asc" } })
+      ? await prisma.lieu.findMany({ where: { id: { in: u.lieuIds }, supprimeLe: null }, select: { id: true, enseigne: true, parc: true }, orderBy: { enseigne: "asc" } })
       : [];
     // Compte client (realm « regie ») : son entreprise, et ses droits (le front n'a pas le SDK du gateway pour lui)
     const regie = estCompteRegie(req);
@@ -30,6 +31,8 @@ utilisateursRouter.get(
       lieux,
       superAdmin: utilisateurSuperAdmin(u),
       ...(regie ? { entreprise, droits: await clesAccordees(req), diagnostic: await diagnosticAcces(req) } : {}),
+      // Salarié connecté à la place de ce compte client (le front affiche « Revenir à mon compte »)
+      connectePar: req.connectePar ?? null,
     });
   })
 );
@@ -41,6 +44,8 @@ utilisateursRouter.patch(
   "/moi",
   asynchrone<UtilisateurRequest>(async (req, res) => {
     if (!estCompteRegie(req)) throw new HttpError(403, "IDENTITE_HUB", "Votre nom se change dans votre fiche du Hub Konitys.");
+    // Connecté à la place du client : son identité (écrite dans Keycloak) reste la sienne
+    if (req.connectePar) throw new HttpError(403, "A_LA_PLACE", "Le nom d'un client se change depuis son propre compte, pas à sa place.");
     const d = corpsMoi.parse(req.body);
     const u = await prisma.user.findUnique({ where: { id: req.utilisateur!.id }, select: { keycloakSub: true } });
     if (!u?.keycloakSub) throw new HttpError(409, "COMPTE_NON_RELIE", "Compte pas encore relié à Keycloak : reconnectez-vous puis réessayez.");

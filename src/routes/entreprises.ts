@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
-import type { UtilisateurRequest } from "../middleware/utilisateur.js";
+import { compteRegieAdmis, DROIT_COMME, nomDuCompte, peutSeConnecterComme, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { libellesProfils, requirePerm } from "../middleware/permissions.js";
 import { comptesRegieConfigures } from "../lib/keycloakRegie.js";
 import { creerCompteClient, lieuxEntreprise, listerComptes, modifierCompteClient, profilsProposes, renvoyerInvitation } from "../comptes/comptesRegie.js";
@@ -125,5 +125,28 @@ entreprisesRouter.post(
   asynchrone(async (req, res) => {
     await renvoyerInvitation(id(req.params.id), id(req.params.compteId));
     res.json({ ok: true });
+  })
+);
+
+// POST /api/entreprises/:id/comptes/:compteId/connexion — ouvre une connexion à la place de ce compte (09/12/2026).
+// Vérifie le droit et le compte, note l'ouverture au journal ; le front envoie ensuite X-Regie-Comme à chaque requête
+// (middleware/utilisateur.ts), où tout est revérifié.
+entreprisesRouter.post(
+  "/:id/comptes/:compteId/connexion",
+  requirePerm(DROIT_COMME),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const entrepriseId = id(req.params.id);
+    // Mode fermé, comme à chaque requête faite ensuite : sans réponse du service des droits, on n'ouvre rien
+    if (!(await peutSeConnecterComme(req))) throw new HttpError(403, "CONNEXION_COMME_REFUSEE", "Vous n'avez pas le droit de vous connecter à la place d'un compte client.");
+    const c = await prisma.user.findFirst({
+      where: { id: id(req.params.compteId), compte: "REGIE", entrepriseId },
+      select: { id: true, email: true, nom: true, prenom: true, isActive: true, entrepriseId: true, profilId: true, entreprise: { select: { actif: true, nom: true } } },
+    });
+    if (!c) throw new HttpError(404, "INTROUVABLE");
+    if (!compteRegieAdmis(c)) throw new HttpError(409, "COMPTE_FERME", "Ce compte ou son entreprise est désactivé : il n'entre pas dans la Régie.");
+    await prisma.auditLog.create({
+      data: { userId: req.utilisateur?.id ?? null, entite: "compte_client", entiteId: String(c.id), action: "CONNEXION_A_LA_PLACE", apres: { compte: nomDuCompte(c), entrepriseId } },
+    });
+    res.json({ id: c.id, email: c.email, nom: c.nom, prenom: c.prenom, entreprise: c.entreprise?.nom ?? null });
   })
 );

@@ -152,6 +152,36 @@ const reponseUtilisation = (demandees: number, accordees: number, restant: numbe
 /** Séance d'une vente : son identifiant sans le n° de paiement ni de remboursement (S180-20261016-Z95FN7-1 → S180-20261016-Z95FN7) */
 export const seanceDeVente = (transactionIdModule: string) => transactionIdModule.replace(/-RMB\d+$/, "").replace(/-\d+$/, "");
 
+const JOUR_MS = 86_400_000;
+const jourIdentifiant = (t: number) => {
+  const d = new Date(t);
+  return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
+};
+
+/**
+ * Identifiants possibles du parcours d'une vente, le plus probable d'abord. La borne date le parcours au début de la
+ * séance et la vente au paiement : une séance commencée un jour et payée le lendemain a un parcours de la veille
+ * (C260, 05/12/2026 : parcours C260-20261204-VEVNQF commencé le 04/12 à 13:16, ventes C260-20261205-VEVNQF-1…7 payées
+ * à 00:43). `decalages` : jours d'écart essayés (positif : identifiant daté avant celui de la vente). Identifiant d'une
+ * autre forme : la séance seule.
+ */
+export function seancesPossibles(transactionIdModule: string, decalages: number[] = [0, 1, 2]): string[] {
+  const seance = seanceDeVente(transactionIdModule);
+  const m = /^(.+)-(\d{8})-([A-Za-z0-9]+)$/.exec(seance);
+  const jour = m ? Date.UTC(+m[2].slice(0, 4), +m[2].slice(4, 6) - 1, +m[2].slice(6, 8)) : NaN;
+  if (!m || Number.isNaN(jour) || jourIdentifiant(jour) !== m[2]) return [seance];
+  return [...new Set(decalages.map((n) => `${m[1]}-${jourIdentifiant(jour - n * JOUR_MS)}-${m[3]}`))];
+}
+
+/** Parcours de la séance d'une vente, parmi des parcours indexés « borne|parcours_id » : voir seancesPossibles. */
+export function parcoursDeVente<P>(parcours: Map<string, P>, v: { borneId: number; transactionIdModule: string }): P | undefined {
+  for (const id of seancesPossibles(v.transactionIdModule)) {
+    const cle = `${v.borneId}|${id}`;
+    if (parcours.has(cle)) return parcours.get(cle);
+  }
+  return undefined;
+}
+
 type VenteCode = { id: bigint; borneId: number; transactionIdModule: string; codeRemise: string | null; codeUtilisationId: string | null };
 
 /** Utilisations d'une vente : code_utilisation_id envoyé avec elle (avenant ventes n° 4), ou la séance, ou la vente elle-même */

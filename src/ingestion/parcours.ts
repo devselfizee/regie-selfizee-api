@@ -1,6 +1,7 @@
 import { Prisma, type Borne, type ImportSource } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { jourEtHeureLocaux } from "../lib/temps.js";
+import { identifiantSeance } from "../synchro-pikcloud/json-seance.js";
 import { sha256Payload } from "./journal.js";
 import { sansChamps11, type LotParcoursJson, type ParcoursJson } from "./validation.js";
 
@@ -98,7 +99,7 @@ export async function ingererLotParcours(
       evenement: p.evenement,
       kit: p.kit,
       codeSeance: p.code_seance ?? null,
-      photoUuid: p.photo_uuid ?? null,
+      photoUuid: identifiantSeance(p.photo_uuid), // forme de la Régie (minuscules, sans tirets), comme medias.photo_uuid
       debut,
       fin: new Date(p.fin),
       jourLocal: jour,

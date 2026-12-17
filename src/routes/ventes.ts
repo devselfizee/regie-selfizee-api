@@ -11,8 +11,9 @@ import { sha256Payload } from "../ingestion/journal.js";
 import { urlPhoto } from "../lib/photos.js";
 import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
 import { lienPageSouvenir } from "../config-evenement/generation.js";
+import { lienBooth, raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
-import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente } from "../codes/codes.js";
+import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente, seancesPossibles } from "../codes/codes.js";
 
 // Recherche de ventes et remboursements (admin). La borne ne rembourse jamais :
 // un remboursement est saisi ici, rattaché à la vente d'origine (avenant synchro, § 3.7).
@@ -169,10 +170,13 @@ ventesRouter.get(
     const apercus = peutVoirMedias ? await apercusSeances(ventes.map((v) => v.pikcloudUuid)) : new Map<string, never>();
     // Sans photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : séance retrouvée par le parcours, sinon par borne et heure
     const sansPhoto = ventes.filter((v) => v.statut !== "REMBOURSEE" && !(v.pikcloudUuid && apercus.get(v.pikcloudUuid)));
-    const approches = peutVoirMedias ? await apercusParBorneEtHeure(sansPhoto) : new Map<bigint, never>();
+    // Séance d'un événement booth : sa photo est chez Booth, vignette chargée par le navigateur (docs/photos-booth-dans-regie.md)
+    const booth = peutVoirMedias ? await seancesBooth(sansPhoto) : new Map<bigint, SeanceBooth>();
+    const sansPhotoRegie = sansPhoto.filter((v) => !booth.has(v.id));
+    const approches = peutVoirMedias ? await apercusParBorneEtHeure(sansPhotoRegie) : new Map<bigint, never>();
     // Toujours sans photo : pourquoi (affiché au survol de la case vide)
     const raisons = peutVoirMedias
-      ? await raisonsSansPhoto(sansPhoto.filter((v) => !approches.get(v.id)?.vignette).map((v) => ({ ...v, borneIdentifiant: v.borne.identifiant })))
+      ? await raisonsSansPhoto(sansPhotoRegie.filter((v) => !approches.get(v.id)?.vignette).map((v) => ({ ...v, borneIdentifiant: v.borne.identifiant })))
       : new Map<bigint, string>();
     res.json({
       total,
@@ -186,18 +190,24 @@ ventesRouter.get(
         encaisseHtCents: (encaisse._sum.montantHtCents ?? 0) - (rembourse._sum.montantHtCents ?? 0),
         rembourseHtCents: rembourse._sum.montantHtCents ?? 0,
       },
-      lignes: ventes.map(({ derivees, ...v }) => ({
-        ...v,
-        id: v.id.toString(),
-        importId: v.importId.toString(),
-        transactionOrigineId: v.transactionOrigineId?.toString() ?? null,
-        rembourseCents: derivees.reduce((s, r) => s + r.montantTtcCents, 0),
-        rembourseHtCents: derivees.reduce((s, r) => s + r.montantHtCents, 0),
-        photoUrl: (v.pikcloudUuid && apercus.get(v.pikcloudUuid)?.vignette) || approches.get(v.id)?.vignette || urlPhoto(v.pikcloudUuid),
-        raisonSansPhoto: raisons.get(v.id) ?? null,
-        carteTest: v.test && v.carteFin ? (nomCarte.get(v.carteFin) ?? "Carte de test") : null,
-        codesRemise: codes.get(v.id) ?? [],
-      })),
+      lignes: ventes.map(({ derivees, ...v }) => {
+        const b = booth.get(v.id);
+        return {
+          ...v,
+          id: v.id.toString(),
+          importId: v.importId.toString(),
+          transactionOrigineId: v.transactionOrigineId?.toString() ?? null,
+          rembourseCents: derivees.reduce((s, r) => s + r.montantTtcCents, 0),
+          rembourseHtCents: derivees.reduce((s, r) => s + r.montantHtCents, 0),
+          photoUrl:
+            (v.pikcloudUuid && apercus.get(v.pikcloudUuid)?.vignette) || (b && vignetteBooth(b)) || approches.get(v.id)?.vignette || urlPhoto(v.pikcloudUuid),
+          // Photo chez Booth : la raison ne s'affiche que si sa vignette ne se charge pas (404 chez Booth)
+          raisonSansPhoto: b ? raisonBooth(b) : (raisons.get(v.id) ?? null),
+          photoBooth: !!b,
+          carteTest: v.test && v.carteFin ? (nomCarte.get(v.carteFin) ?? "Carte de test") : null,
+          codesRemise: codes.get(v.id) ?? [],
+        };
+      }),
     });
   })
 );
@@ -220,23 +230,32 @@ ventesRouter.get(
     });
     if (!v) throw new HttpError(404, "INTROUVABLE");
     const carteTest = v.test && v.carteFin ? await prisma.carteTest.findUnique({ where: { derniersChiffres: v.carteFin }, select: { nom: true } }) : null;
-    // Séance : l'identifiant sans son n° de paiement (S180-20261016-Z95FN7-1 → S180-20261016-Z95FN7)
+    // Séance : l'identifiant sans son n° de paiement (S180-20261016-Z95FN7-1 → S180-20261016-Z95FN7). La borne date
+    // chaque vente au paiement et le parcours au début de la séance : une séance à cheval sur minuit a des identifiants
+    // de deux jours (voir seancesPossibles).
     const seance = seanceDeVente(v.transactionIdModule);
-    const [paiementsSeance, parcours, motifs] = await Promise.all([
+    const seances = seancesPossibles(v.transactionIdModule);
+    const [paiementsSeance, parcoursPossibles, motifs] = await Promise.all([
       prisma.transaction.findMany({
-        where: { borneId: v.borneId, transactionIdModule: { startsWith: `${seance}-` }, statut: { not: "REMBOURSEE" } },
+        where: {
+          borneId: v.borneId,
+          OR: seancesPossibles(v.transactionIdModule, [1, 0, -1]).map((s) => ({ transactionIdModule: { startsWith: `${s}-` } })),
+          statut: { not: "REMBOURSEE" },
+        },
         orderBy: { horodatage: "asc" },
         select: { id: true, transactionIdModule: true, horodatage: true, statut: true, montantTtcCents: true, produitCode: true, produitLibelle: true, nbTirages: true, moyenPaiement: true },
       }),
-      prisma.parcours.findUnique({
-        where: { borneId_parcoursId: { borneId: v.borneId, parcoursId: seance } },
-        select: { debut: true, fin: true, dureeS: true, issue: true, etapes: true, cadre: true, photos: true, tirages: true, photoUuid: true, evenement: true },
+      prisma.parcours.findMany({
+        where: { borneId: v.borneId, parcoursId: { in: seances } },
+        select: { parcoursId: true, debut: true, fin: true, dureeS: true, issue: true, etapes: true, cadre: true, photos: true, tirages: true, photoUuid: true, evenement: true },
       }),
       // Motifs des remboursements (journal d'audit)
       v.derivees.length
         ? prisma.auditLog.findMany({ where: { entite: "transaction", entiteId: v.id.toString(), action: "REMBOURSEMENT" }, orderBy: { createdAt: "asc" }, select: { apres: true } })
         : Promise.resolve([]),
     ]);
+    // Parcours de la séance : celui du même jour d'abord (son identifiant est renvoyé avec lui)
+    const parcours = seances.map((id) => parcoursPossibles.find((p) => p.parcoursId === id)).find((p) => !!p) ?? null;
     // Codes de remise de la vente (envoyé avec elle, ou utilisé pendant sa séance) et leur remise
     const nomsCodes = (await codesDesVentes([v])).get(v.id) ?? [];
     const codesRemise = nomsCodes.length
@@ -250,14 +269,20 @@ ventesRouter.get(
     // Média de la séance (table medias) : vignette tout de suite, fichier en grand lu par l'écran avec le jeton
     const peutVoirMedias = await userCan(req, "medias.view");
     const parUuid = photoUuid && peutVoirMedias ? ((await apercusSeances([photoUuid])).get(photoUuid) ?? null) : null;
-    // Sans photo_uuid : le média de la même borne pris juste avant le paiement
+    // Séance d'un événement booth (code du parcours inconnu de la Régie) : photo chez Booth, photo_uuid retrouvé chez Booth
+    // par l'heure si la borne ne l'a pas envoyé (docs/photos-booth-dans-regie.md)
+    const booth: SeanceBooth | null = !parUuid && peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await seancesBooth([v])).get(v.id) ?? null) : null;
+    // Sans photo_uuid : le média de la même borne pris juste avant le paiement (jamais pour une séance booth : ce serait une autre)
     const media =
-      parUuid ?? (peutVoirMedias && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([v])).get(v.id) ?? null) : null);
+      parUuid ?? (peutVoirMedias && !booth && v.statut !== "REMBOURSEE" ? ((await apercusParBorneEtHeure([v])).get(v.id) ?? null) : null);
     // Page souvenir de la séance (QR imprimé), comme sur la fiche d'un média (retour de Seb du 07/12)
     const fiche = media ? await prisma.media.findUnique({ where: { uuid: media.uuid }, select: { codeEvent: true, photoUuid: true } }) : null;
     const pageSouvenir = fiche?.photoUuid ? lienPageSouvenir(fiche.codeEvent, fiche.photoUuid) : null;
-    const raisonSansPhoto =
-      peutVoirMedias && !media?.vignette ? ((await raisonsSansPhoto([{ ...v, borneIdentifiant: v.borne.identifiant }])).get(v.id) ?? null) : null;
+    const raisonSansPhoto = booth
+      ? raisonBooth(booth)
+      : peutVoirMedias && !media?.vignette
+        ? ((await raisonsSansPhoto([{ ...v, borneIdentifiant: v.borne.identifiant }])).get(v.id) ?? null)
+        : null;
     res.json({
       ...v,
       id: v.id.toString(),
@@ -274,10 +299,13 @@ ventesRouter.get(
       rembourseCents: v.derivees.reduce((s, r) => s + r.montantTtcCents, 0),
       seance: { code: seance, paiements: paiementsSeance.map((p) => ({ ...p, id: p.id.toString() })) },
       parcours,
-      photoUuid,
-      photoUrl: media?.vignette ?? urlPhoto(photoUuid),
+      photoUuid: photoUuid ?? booth?.photoUuid ?? null,
+      photoUrl: media?.vignette ?? (booth ? vignetteBooth(booth) : null) ?? urlPhoto(photoUuid),
       media,
       pageSouvenir,
+      // Événement booth : la photo est chez Booth, sa page s'ouvre par « Voir chez Booth »
+      photoBooth: !!booth,
+      lienBooth: booth ? lienBooth(booth) : null,
       raisonSansPhoto,
       carteTest: v.test ? (carteTest?.nom ?? "Carte de test") : null,
       codesUtilises: codesRemise,

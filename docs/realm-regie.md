@@ -75,6 +75,10 @@ Installation (admin Keycloak) :
 2. Redémarrer Keycloak (Restart dans Coolify).
 3. Realm `regie` → *Realm settings → Themes* : *Login theme* = `selfizee`, *Email theme* = `selfizee` ; *General* :
    *Display name* = `Selfizee` ; *Email* : *From display name* = `Selfizee`. Puis Restart (sinon l'ancien réglage reste servi).
+   *Localization* : *Internationalization* activée, langues `fr` (et `en` si voulu), *Default locale* = `fr` ; sans ça,
+   les pages restent en anglais (« Sign in to your account »).
+   Contrôle : la page de connexion des clients montre le logo Selfizee sur fond sombre, une carte blanche, un bouton
+   rose et « Connexion à votre espace client » ; si c'est « REGIE » sur fond gris, le thème n'est pas appliqué.
 4. En prod : changer `logoUrl` et `espaceClientUrl` dans `email/theme.properties` (adresse publique de l'espace client).
 
 ---

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CodeRemise, LotCodesRemise } from "@prisma/client";
-import { ALPHABET, etatCode, genererCode, libelleRemise, normaliserCode, seanceDeVente, titreLotCodes, utilisationDeVente } from "../src/codes/codes.js";
+import { ALPHABET, etatCode, genererCode, libelleRemise, normaliserCode, parcoursDeVente, seanceDeVente, seancesPossibles, titreLotCodes, utilisationDeVente } from "../src/codes/codes.js";
 
 describe("libellés des lots de codes", () => {
   it("décrit la remise", () => {
@@ -77,6 +77,21 @@ describe("séance d'une vente (lien vente ↔ code par utilisation_id)", () => {
     expect(seanceDeVente("S513-20261103-K9CTDU-1")).toBe("S513-20261103-K9CTDU");
     expect(seanceDeVente("S513-20261103-K9CTDU-2-RMB1")).toBe("S513-20261103-K9CTDU");
     expect(seanceDeVente("S513-20261103-K9CTDU")).toBe("S513-20261103-K9CTDU");
+  });
+  // C260, 05/12/2026 : parcours daté du début de la séance (04/12, 13:16), ventes datées du paiement (05/12, 00:43)
+  it("parcours possibles d'une vente : le même jour, puis les deux jours d'avant ; changement de mois et d'année", () => {
+    expect(seancesPossibles("C260-20261205-VEVNQF-3")).toEqual(["C260-20261205-VEVNQF", "C260-20261204-VEVNQF", "C260-20261203-VEVNQF"]);
+    expect(seancesPossibles("S12-20260301-ZZ9K2A-1-RMB1")).toEqual(["S12-20260301-ZZ9K2A", "S12-20260228-ZZ9K2A", "S12-20260227-ZZ9K2A"]);
+    expect(seancesPossibles("MT-0042-20270101-AB12CD-2", [1, 0, -1])).toEqual(["MT-0042-20261231-AB12CD", "MT-0042-20270101-AB12CD", "MT-0042-20270102-AB12CD"]);
+    // Autre forme, ou date impossible : la séance seule
+    expect(seancesPossibles("VENTE-LIBRE-7")).toEqual(["VENTE-LIBRE"]);
+    expect(seancesPossibles("S12-20261332-ZZ9K2A-1")).toEqual(["S12-20261332-ZZ9K2A"]);
+  });
+  it("parcours d'une vente : celui du même jour d'abord, même sans photo_uuid ; sinon celui de la veille", () => {
+    const v = { borneId: 7, transactionIdModule: "C260-20261205-VEVNQF-1" };
+    expect(parcoursDeVente(new Map([["7|C260-20261204-VEVNQF", "veille"]]), v)).toBe("veille");
+    expect(parcoursDeVente(new Map<string, string | null>([["7|C260-20261205-VEVNQF", null], ["7|C260-20261204-VEVNQF", "veille"]]), v)).toBeNull();
+    expect(parcoursDeVente(new Map([["8|C260-20261204-VEVNQF", "autre borne"]]), v)).toBeUndefined();
   });
   it("relie l'utilisation à sa vente : code_utilisation_id, séance, ou la vente elle-même", () => {
     const v = { id: 1n, borneId: 7, transactionIdModule: "S513-20261103-K9CTDU-1", codeRemise: "K7PX2", codeUtilisationId: "S513-20261103-K9CTDU-234112" };

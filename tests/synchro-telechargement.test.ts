@@ -8,7 +8,7 @@ import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../src/lib/prisma.js";
 import { cheminAbsolu } from "../src/lib/stockage.js";
-import { dateLocaleBorne, lireJsonSeance, uuidCanonique } from "../src/synchro-pikcloud/json-seance.js";
+import { dateLocaleBorne, lireJsonSeance } from "../src/synchro-pikcloud/json-seance.js";
 import { recevoirMedia, type CorpsWebhook } from "../src/synchro-pikcloud/reception.js";
 import { purgerMedias, telechargerEnAttente } from "../src/synchro-pikcloud/telechargement.js";
 import { viderBase } from "./aide.js";
@@ -109,9 +109,10 @@ describe("lecture du JSON de séance", () => {
     expect(dateLocaleBorne("2026-07-14 23:00:00")?.toISOString()).toBe("2026-07-14T21:00:00.000Z"); // heure d'été
     expect(dateLocaleBorne("n'importe quoi")).toBeNull();
     expect(dateLocaleBorne(undefined)).toBeNull();
-    expect(uuidCanonique("3F9C2A7E5B1D4C8A9E217D4B0C6A1F53")).toBe("3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53");
-    expect(uuidCanonique("3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53")).toBe("3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53");
-    expect(uuidCanonique("pas-un-uuid")).toBeNull();
+    // photo_uuid : minuscules, sans tirets (forme de la borne, de PikCloud et de Booth), qu'il arrive avec ou sans tirets
+    expect(identifiantSeance("3F9C2A7E5B1D4C8A9E217D4B0C6A1F53")).toBe("3f9c2a7e5b1d4c8a9e217d4b0c6a1f53");
+    expect(identifiantSeance("3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53")).toBe("3f9c2a7e5b1d4c8a9e217d4b0c6a1f53");
+    expect(identifiantSeance("pas-un-uuid")).toBeNull();
   });
 
   it("ne rend obligatoire que ce qu'on utilise et garde le reste", () => {
@@ -152,7 +153,7 @@ describe("worker de téléchargement", () => {
     expect(m).toMatchObject({
       dataStatut: "TELECHARGE",
       mediaStatut: "TELECHARGE",
-      photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53",
+      photoUuid: "3f9c2a7e5b1d4c8a9e217d4b0c6a1f53",
       nbTirages: 2,
       test: false,
       tailleOctets: photoJpeg.length,
@@ -188,7 +189,7 @@ describe("worker de téléchargement", () => {
 
     await annoncer({ source: "force" });
     expect(await passe()).toEqual({ traites: 1, reussis: 1, echoues: 0 });
-    expect(await media()).toMatchObject({ dataStatut: "TELECHARGE", mediaStatut: "TELECHARGE", photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53" });
+    expect(await media()).toMatchObject({ dataStatut: "TELECHARGE", mediaStatut: "TELECHARGE", photoUuid: "3f9c2a7e5b1d4c8a9e217d4b0c6a1f53" });
   });
 
   it("vidéo : copiée sans vignette, extension du lien", async () => {
@@ -341,10 +342,10 @@ describe("adresses tapées sur la borne (shareWithOthers)", () => {
     expect(adressesPartage(undefined)).toEqual([]);
     const empreinte = "7EE1227180C5AF6F62348B8F0A1119988CB6C33813D7DEE7A82137854D5FE7AB";
     expect(identifiantSeance(empreinte)).toBe(empreinte.toLowerCase());
-    expect(identifiantSeance("3F9C2A7E5B1D4C8A9E217D4B0C6A1F53")).toBe("3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53");
+    expect(identifiantSeance("3F9C2A7E5B1D4C8A9E217D4B0C6A1F53")).toBe("3f9c2a7e5b1d4c8a9e217d4b0c6a1f53");
     expect(identifiantSeance("n'importe quoi")).toBeNull();
     expect(lireJeton(`RA7K-${empreinte}`)).toEqual({ code: "RA7K", photoUuid: empreinte.toLowerCase() });
-    expect(lireJeton("RA7K-3f9c2a7e5b1d4c8a9e217d4b0c6a1f53")).toEqual({ code: "RA7K", photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53" });
+    expect(lireJeton("RA7K-3f9c2a7e5b1d4c8a9e217d4b0c6a1f53")).toEqual({ code: "RA7K", photoUuid: "3f9c2a7e5b1d4c8a9e217d4b0c6a1f53" });
   });
 
   it("inscrit chaque adresse une fois, d'origine BORNE ; la livraison attend la photo puis part", async () => {
@@ -353,12 +354,12 @@ describe("adresses tapées sur la borne (shareWithOthers)", () => {
     await passe();
     const ins = await inscriptions();
     expect(ins.map((i) => i.email)).toEqual(["anna@exemple.fr", "bob@exemple.fr"]);
-    expect(ins[0]).toMatchObject({ origine: "BORNE", estMoi: true, optinLieu: false, optinSelfizee: false, codeEvent: "RA7K", photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53", lieuId });
+    expect(ins[0]).toMatchObject({ origine: "BORNE", estMoi: true, optinLieu: false, optinSelfizee: false, codeEvent: "RA7K", photoUuid: "3f9c2a7e5b1d4c8a9e217d4b0c6a1f53", lieuId });
     // Le JSON est lu avant la photo (vérification RGPD) : la livraison attend la photo, le rattrapage la débloque
     expect(ins[0].livraisons.map((l) => l.etat)).toEqual(["EN_ATTENTE_MEDIA"]);
     expect(await rattraperLivraisons()).toBe(2);
     expect((await prisma.souvenirLivraison.findMany()).map((l) => l.etat)).toEqual(["A_ENVOYER", "A_ENVOYER"]);
-    expect(await prisma.souvenirJournal.count({ where: { evenement: "registered", photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53" } })).toBe(2);
+    expect(await prisma.souvenirJournal.count({ where: { evenement: "registered", photoUuid: "3f9c2a7e5b1d4c8a9e217d4b0c6a1f53" } })).toBe(2);
     expect((await media()).numeriqueSeul).toBe(false);
   });
 
@@ -417,7 +418,7 @@ describe("rétention", () => {
     expect(await purgerMedias(new Date("2026-11-05T12:00:00Z"))).toBe(1);
 
     const purge = await prisma.media.findUniqueOrThrow({ where: { id: ancien.id } });
-    expect(purge).toMatchObject({ mediaStatut: "PURGE", mediaChemin: null, vignetteChemin: null, dataStatut: "TELECHARGE", photoUuid: "3f9c2a7e-5b1d-4c8a-9e21-7d4b0c6a1f53" });
+    expect(purge).toMatchObject({ mediaStatut: "PURGE", mediaChemin: null, vignetteChemin: null, dataStatut: "TELECHARGE", photoUuid: "3f9c2a7e5b1d4c8a9e217d4b0c6a1f53" });
     expect(await existe(ancien.mediaChemin)).toBe(false);
     expect(await existe(ancien.vignetteChemin)).toBe(false);
     const garde = await prisma.media.findUniqueOrThrow({ where: { id: recent.id } });

@@ -29,7 +29,7 @@
         "evenement": { "type": "string", "minLength": 1, "maxLength": 32 },
         "kit": { "enum": ["nightlife"] },
         "code_seance": { "type": "string", "minLength": 1, "maxLength": 16 },
-        "photo_uuid": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$", "description": "Identifiant PikCloud de la photo (UUID, avec ou sans tirets), seulement si la photo a été enregistrée." },
+        "photo_uuid": { "type": "string", "pattern": "^([0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}|[0-9a-fA-F]{64})$", "description": "Identifiant PikCloud de la photo (UUID avec ou sans tirets, ou empreinte de 64 hexadécimaux du logiciel 2.0), seulement si la photo a été enregistrée." },
         "debut": { "$ref": "#/$defs/horodatage" },
         "fin": { "$ref": "#/$defs/horodatage" },
         "duree_s": { "type": "integer", "minimum": 0, "maximum": 100000 },

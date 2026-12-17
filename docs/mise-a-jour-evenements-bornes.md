@@ -288,7 +288,9 @@ déposer son zip (le zip de booth ou le dossier d'une borne, retouché). La Rég
 - **`versions`** donne aussi la version de ces codes.
 - **`installation`** : `TELECHARGE`, `INSTALLE`, `ECHEC` avec la vraie version (1, 2, 3…).
 - **Contrôles au dépôt** : un `config.json` (à la racine, ou dans un dossier unique : voir ci-dessous), son
-  `event.code` égal au code du créneau (comparé en majuscules), 100 Mo au plus. Un zip refusé n'est pas enregistré : rien ne change pour les bornes.
+  `event.code` égal au code du créneau (comparé en majuscules), 100 Mo au plus. Une fois décompressé (10/12/2026) :
+  350 Mo en tout, 5 Mo pour le `config.json`, 2 000 fichiers et dossiers au plus, et chaque fichier doit se
+  décompresser. Un zip refusé n'est pas enregistré : rien ne change pour les bornes.
 - **Format servi** : toujours celui des zips de la Régie, `config.json` et dossiers de l'événement **à la racine**. Un
   zip téléchargé de booth, qui range tout dans un dossier au nom du code (`D229/config.json`, `D229/Frames/…`), est
   accepté au dépôt et remis à la racine ; `taille` et `sha256` sont ceux du zip servi.

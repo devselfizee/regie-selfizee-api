@@ -45,6 +45,12 @@ describe("schéma des parcours invité", () => {
     expect(validerLotParcours(lot([{ ...exemple(), photo_uuid: "0f8c1c2e5b7a4c1e9d2a3f4b5c6d7e8f" }]))).toBe(true);
   });
 
+  it("accepte l'empreinte de 64 hexadécimaux du logiciel 2.0 ; refuse 63 ou 65 caractères", () => {
+    expect(validerLotParcours(lot([{ ...exemple(), photo_uuid: "b8f649fa".repeat(8) }]))).toBe(true);
+    expect(validerLotParcours(lot([{ ...exemple(), photo_uuid: "b8f649fa".repeat(8).slice(1) }]))).toBe(false);
+    expect(validerLotParcours(lot([{ ...exemple(), photo_uuid: "b8f649fa".repeat(8) + "0" }]))).toBe(false);
+  });
+
   it("refuse un champ non prévu, une étape inconnue, une date sans fuseau", () => {
     expect(validerLotParcours(lot([{ ...exemple(), inconnu: 1 }]))).toBe(false);
     expect(validerLotParcours(lot([{ ...exemple(), etapes: { accueil: "2026-10-22T23:10:00+02:00" } }]))).toBe(false);

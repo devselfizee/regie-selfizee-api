@@ -4,7 +4,7 @@ import { realmDeLEmetteur } from "../src/middleware/auth.js";
 import { droitsPermisAuxClients, estAdminPlateforme, fusionDroits, peutVoirTout, userCan } from "../src/middleware/permissions.js";
 import { droitsDuProfil, grantsRegie, libellesDe, lireDroitsDuProfil, profilApporteur, profilsClientsAutorises, viderCacheProfils } from "../src/permissions/droitsProfils.js";
 import { peutEtreApporteur } from "../src/routes/apporteurs.js";
-import { compteRegieAdmis, lieuxDuCompteRegie, perimetreLieux } from "../src/middleware/utilisateur.js";
+import { compteDemande, compteRegieAdmis, DROIT_COMME, lieuxDuCompteRegie, nomDuCompte, perimetreLieux, peutSeConnecterComme } from "../src/middleware/utilisateur.js";
 import { utilisateurSuperAdmin } from "../src/lib/superAdmin.js";
 import { CLES, DROITS_COMPTES_REGIE } from "../src/permissions/schema.js";
 import { perimetreVentes } from "../src/routes/ventes.js";
@@ -203,5 +203,30 @@ describe("paiements : un client ne voit que les ventes de ses lieux (07/12/2026)
   it("commercial : ses lieux ; tous les lieux : pas de filtre", () => {
     expect(perimetreVentes(req({ compte: "KONITYS", voitTousLieux: false, lieuIds: [] }))).toEqual({ lieu: { commercialId: 1 } });
     expect(perimetreVentes(req({ compte: "KONITYS", voitTousLieux: true, lieuIds: [] }))).toEqual({});
+  });
+});
+
+describe("connexion d'un salarié à la place d'un compte client", () => {
+  it("l'en-tête ne désigne qu'un id de compte", () => {
+    expect(compteDemande("42")).toBe(42);
+    expect(compteDemande(" 7 ")).toBe(7);
+    for (const v of [undefined, "", "0", "-3", "4.5", "12abc", "1 OR 1=1", "99999999999"]) expect(compteDemande(v), String(v)).toBeNull();
+  });
+
+  it("le droit existe, et aucun compte client ne peut le recevoir", () => {
+    expect(CLES.has(DROIT_COMME)).toBe(true);
+    expect(DROITS_COMPTES_REGIE.has(DROIT_COMME)).toBe(false);
+  });
+
+  it("mode fermé : accordé au salarié qui a le droit, jamais à un compte client", async () => {
+    expect(await peutSeConnecterComme(requete({ droits: DROIT_COMME }))).toBe(true);
+    expect(await peutSeConnecterComme(requete({ droits: "entreprises.manage" }))).toBe(false);
+    expect(await peutSeConnecterComme(requete({ droits: "*" }))).toBe(true);
+    expect(await peutSeConnecterComme(requete({ regie: true, droits: DROIT_COMME }))).toBe(false);
+  });
+
+  it("nom du compte au journal", () => {
+    expect(nomDuCompte({ prenom: "Seb", nom: "Test", email: "seb@exemple.fr" })).toBe("Seb Test (seb@exemple.fr)");
+    expect(nomDuCompte({ prenom: "", nom: "", email: "seb@exemple.fr" })).toBe("seb@exemple.fr");
   });
 });

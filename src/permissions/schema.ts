@@ -142,6 +142,7 @@ const GROUPES: Groupe[] = [
       { key: "codes_remise.edit", label: "Générer, désactiver et supprimer des codes de remise" },
       { key: "cartes_lieu.view", label: "Voir les cartes sans contact des lieux", description: "UID, solde, plafonds et historique des cartes Mifare présentées aux bornes." },
       { key: "cartes_lieu.edit", label: "Gérer les cartes sans contact des lieux", description: "Enregistrer une carte, la recharger ou en retirer du crédit, régler ses plafonds, la désactiver." },
+      { key: "cartes_lieu.activer", label: "Activer les cartes du lieu", description: "Page « Activer une carte » : le personnel du lieu active une carte vendue au comptoir (numéro ou QR code), sa valeur est alors créditée. Pour un compte client : les cartes de ses lieux seulement." },
     ],
   },
   {
@@ -174,6 +175,11 @@ const GROUPES: Groupe[] = [
         description: "Créer une entreprise, lui rattacher des lieux, créer et inviter ses comptes clients (connexion séparée des salariés), choisir leur profil.",
       },
       {
+        key: "entreprises.se_connecter_comme",
+        label: "Se connecter à la place d'un compte client",
+        description: "Voir la Régie comme le client la voit, avec ses droits et ses lieux, pour l'aider ou vérifier son accès. Chaque connexion et chaque modification faite à sa place sont notées dans l'historique. Jamais pour un compte client.",
+      },
+      {
         key: "comptes_entreprise.manage",
         label: "Gérer les comptes de son entreprise (client admin)",
         description: "Pour un client : inviter des collègues, choisir leur profil et les lieux qu'ils voient, parmi ceux de son entreprise.",
@@ -186,7 +192,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 11, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 12, groups: GROUPES };
 }
 
 /**
@@ -215,6 +221,10 @@ export const DROITS_COMPTES_REGIE = new Set([
   // Photos des séances et contacts laissés par les invités
   "medias.view",
   "souvenir.contacts_view",
+  // Cartes du lieu (avenant « gestion des cartes ») : voir les cartes de ses lieux (onglet Cartes) et les activer au
+  // comptoir (mode B). Ni crédit ni réglages : cartes_lieu.edit reste à Selfizee.
+  "cartes_lieu.view",
+  "cartes_lieu.activer",
   // Client admin : les comptes de son entreprise
   "pages.mon_entreprise.view",
   "comptes_entreprise.manage",

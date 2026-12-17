@@ -36,11 +36,11 @@ const en = (email?: string, droits?: string) => {
 };
 const admin = en();
 
-/** Un zip avec ces fichiers ; config.json porte `code` par défaut. */
-async function zip(fichiers: Record<string, string | Buffer>) {
+/** Un zip avec ces fichiers ; config.json porte `code` par défaut. Sans compression, sauf `compresse`. */
+async function zip(fichiers: Record<string, string | Buffer>, compresse = false) {
   const z = new JSZip();
   for (const [nom, contenu] of Object.entries(fichiers)) z.file(nom, contenu);
-  return z.generateAsync({ type: "nodebuffer" });
+  return z.generateAsync({ type: "nodebuffer", compression: compresse ? "DEFLATE" : "STORE" });
 }
 const config = (code: string) => JSON.stringify({ event: { code, name: "MARIAGE DUPONT" }, pages: [] });
 /** Corps binaire de la réponse (supertest le lit en texte sinon). */
@@ -146,6 +146,43 @@ describe("dépôt du zip d'un événement booth sur mesure", () => {
     expect(reste.filter((f) => String(f).endsWith(".zip"))).toEqual([]);
   });
 
+  it("zip piégé (petit à l'envoi, énorme une fois décompressé) refusé sans rien enregistrer : trop de fichiers, config.json trop gros, contenu trop gros, fichier abîmé", async () => {
+    // Plafonds réduits : 20 entrées, 16 Ko de config.json, 1 Mo en tout (2 000, 5 Mo et 350 Mo en vrai)
+    const plafonds = { ZIP_BOOTH_MAX_FICHIERS: "20", ZIP_BOOTH_MAX_CONFIG_OCTETS: String(16 * 1024), ZIP_BOOTH_MAX_DECOMPRESSE_OCTETS: String(1024 * 1024) };
+    Object.assign(process.env, plafonds);
+    try {
+      const id = await creneau(lieuA, "ZB01");
+      const refus = async (corps: Buffer, erreur: string) => {
+        // Tous passent la limite d'envoi (64 Ko ici) : c'est le contenu décompressé qui est refusé
+        expect(corps.length).toBeLessThan(64 * 1024);
+        const r = await deposer(lieuA, id, corps).expect(400);
+        expect(r.body.error).toBe(erreur);
+      };
+      const vide = (octets: number) => Buffer.alloc(octets);
+
+      const nombreux = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}.txt`, ""]));
+      await refus(await zip({ "config.json": config("ZB01"), ...nombreux }), "ZIP_TROP_DE_FICHIERS");
+      await refus(await zip({ "config.json": config("ZB01") + " ".repeat(100_000) }, true), "CONFIG_TROP_GROS");
+      await refus(await zip({ "config.json": config("ZB01"), "Backgrounds/fond.png": vide(2 * 1024 * 1024) }, true), "ZIP_DECOMPRESSE_TROP_GROS");
+      // Le plafond porte sur le total, pas sur chaque fichier ; et aussi sur un zip de booth, avant de le remettre à la racine
+      await refus(await zip({ "config.json": config("ZB01"), "a.png": vide(600 * 1024), "b.png": vide(600 * 1024) }, true), "ZIP_DECOMPRESSE_TROP_GROS");
+      await refus(await zip({ "ZB01/config.json": config("ZB01"), "ZB01/Backgrounds/fond.png": vide(2 * 1024 * 1024) }, true), "ZIP_DECOMPRESSE_TROP_GROS");
+
+      // Fichier abîmé : premier octet des données compressées remplacé (type de bloc qui n'existe pas)
+      const abime = await zip({ "a.png": vide(10_000), "config.json": config("ZB01") }, true);
+      abime[30 + "a.png".length] = 0xff;
+      await refus(abime, "ZIP_ILLISIBLE");
+      expect(await prisma.zipBooth.count()).toBe(0);
+
+      // Sous les plafonds : accepté
+      const r = await deposer(lieuA, id, await zip({ "config.json": config("ZB01"), "a.png": vide(600 * 1024) }, true)).expect(201);
+      expect(r.body.zip).toMatchObject({ actif: true, version: 1 });
+      expect(readdirSync(join(dossier, "evenements-booth", "ZB01"))).toEqual(["v1.zip"]);
+    } finally {
+      for (const nom of Object.keys(plafonds)) delete process.env[nom];
+    }
+  });
+
   it("case sur mesure : cocher sans zip refusé ; décocher puis recocher ressert la même version ; le dépôt suivant prend le numéro d'après", async () => {
     const id = await creneau(lieuA, "CD34");
     const url = `/api/lieux/${lieuA}/evenements-booth/${id}/sur-mesure`;
@@ -171,7 +208,8 @@ describe("dépôt du zip d'un événement booth sur mesure", () => {
 
   it("droits : dépôt et case avec evenements.edit, téléchargement avec evenements.view ; périmètre du commercial", async () => {
     const id = await creneau(lieuA, "EF56");
-    const idB = await creneau(lieuB, "EF56");
+    // Un autre code chez Bob : le même fermerait le zip à Alice (test suivant)
+    const idB = await creneau(lieuB, "EF57");
     const corps = await zip({ "config.json": config("EF56") });
     const lecteur = en("alice@test.fr", "evenements.view");
     const editeur = en("alice@test.fr", "evenements.view,evenements.edit");
@@ -183,6 +221,32 @@ describe("dépôt du zip d'un événement booth sur mesure", () => {
     await deposer(lieuB, idB, corps, editeur).expect(404);
     await editeur.get(`/api/lieux/${lieuB}/evenements-booth/${idB}/zip`).expect(404);
     await en("alice@test.fr", "lieux.view").get(`/api/lieux/${lieuA}/evenements-booth/${id}/zip`).expect(403);
+  });
+
+  it("code programmé sur un lieu hors du périmètre : zip fermé (dépôt, case, téléchargement), le créneau reste permis ; rouvert quand le code n'est plus programmé ailleurs", async () => {
+    // Bob a un événement booth sur son lieu ; Alice (lieu A seulement) programme le même code chez elle
+    const idB = await creneau(lieuB, "KL90");
+    const alice = en("alice@test.fr", "evenements.view,evenements.edit");
+    const id = (await alice.post(`/api/lieux/${lieuA}/evenements-booth`).send({ code: "KL90", dateDebut: "2026-11-28", dateFin: "2026-11-28" }).expect(201)).body.id as number;
+    const piege = await zip({ "config.json": config("KL90"), "Frames/cadre.png": "autre cadre" });
+    expect((await deposer(lieuA, id, piege, alice).expect(403)).body.error).toBe("ZIP_AUTRES_LIEUX");
+    expect(await prisma.zipBooth.count()).toBe(0);
+    expect(existsSync(join(dossier, "evenements-booth", "KL90"))).toBe(false);
+    expect((await alice.get(`/api/lieux/${lieuA}/evenements-booth`).expect(200)).body[0]).toMatchObject({ code: "KL90", autresLieux: 1, zipVerrouille: true, zip: null });
+
+    // Le zip déposé par quelqu'un qui gère les deux lieux : Alice le voit, sans pouvoir le décocher ni le télécharger
+    const bon = await zip({ "config.json": config("KL90") });
+    expect((await deposer(lieuB, idB, bon).expect(201)).body).toMatchObject({ zipVerrouille: false, zip: { actif: true, version: 1 } });
+    expect((await alice.put(`/api/lieux/${lieuA}/evenements-booth/${id}/sur-mesure`).send({ actif: false }).expect(403)).body.error).toBe("ZIP_AUTRES_LIEUX");
+    expect((await alice.get(`/api/lieux/${lieuA}/evenements-booth/${id}/zip`).expect(403)).body.error).toBe("ZIP_AUTRES_LIEUX");
+    expect(await prisma.zipBooth.findUniqueOrThrow({ where: { code: "KL90" } })).toMatchObject({ actif: true, version: 1 });
+    expect(Buffer.compare(readFileSync(fichier("KL90", 1)), bon)).toBe(0);
+    // Ses dates et son nom restent à elle
+    await alice.put(`/api/lieux/${lieuA}/evenements-booth/${id}`).send({ code: "KL90", nom: "Soirée", dateDebut: "2026-11-29", dateFin: "2026-11-29" }).expect(200);
+
+    // Le code n'est plus programmé chez Bob : le zip ne sert plus que le lieu d'Alice
+    await prisma.evenementBooth.delete({ where: { id: idB } });
+    expect((await deposer(lieuA, id, piege, alice).expect(201)).body).toMatchObject({ autresLieux: 0, zipVerrouille: false, zip: { version: 2 } });
   });
 });
 

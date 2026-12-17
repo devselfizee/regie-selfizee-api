@@ -6,11 +6,13 @@ import { departement } from "../lib/departement.js";
 import { asynchrone } from "../lib/http.js";
 import { perimetreLieux, verifierAccesLieu, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { conditionsLieu, conditionsVentes, et, lireFiltres, periodesComparaison, ymd, type Filtres } from "../stats/filtres.js";
-import { joursOuverts } from "../alertes/ouverture.js";
+import { jourOuvert, joursOuverts, type OuvertureLieu } from "../alertes/ouverture.js";
+import { jourEtHeureLocaux } from "../lib/temps.js";
 import { disponibilite } from "../stats/disponibilite.js";
-import { apercusCadres, entonnoir, parcoursParTranche, photosPrisesParcours } from "../stats/parcours.js";
+import { apercusCadres, entonnoir, parcoursParTranche, photosPrisesParcours, photosPrisesParcoursParJour } from "../stats/parcours.js";
 import { userCan } from "../middleware/permissions.js";
 import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
+import { raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
 import { urlPhoto } from "../lib/photos.js";
 import { privatisationsParLieu, seriePrivatisations, totauxPrivatisations } from "../stats/privatisations.js";
 
@@ -144,6 +146,67 @@ async function serie(f: Filtres, gran: keyof typeof GRANULARITES, decalageAns = 
     });
 }
 
+/**
+ * Récap jour par jour de la période (retour de Sébastien du 11/12) : encaissé, ventes, impressions, photos prises, conversion.
+ * Du plus récent au plus ancien, sans les jours à venir. Avec l'ouverture d'un lieu : ses jours d'ouverture, plus les jours
+ * de fermeture où il s'est quand même passé quelque chose ; sans (plusieurs lieux) : les jours avec de l'activité.
+ */
+export async function recapJours(f: Filtres, ouverture?: OuvertureLieu) {
+  const [s, rows, parcours] = await Promise.all([
+    serie(f, "jour"),
+    prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT a.jour_local jour,
+             count(DISTINCT ${SEANCE}) FILTER (WHERE a.statut <> 'REMBOURSEE') prises,
+             count(DISTINCT ${SEANCE}) FILTER (WHERE ${VENDUE}) achetees,
+             coalesce(sum(a.nb_tirages) FILTER (WHERE ${VENDUE}), 0) impressions
+      ${FROM_TRANSACTIONS}
+      WHERE ${et([...conditionsVentes(f, "a.jour_local"), ...conditionsLieu(f)])}
+      GROUP BY 1`,
+    photosPrisesParcoursParJour(f),
+  ]);
+  const ventes = new Map(s.map((p) => [p.periode, p]));
+  const activite = new Map(rows.map((r) => [ymd(r.jour as Date), r]));
+  const fin = Math.min(f.au.getTime(), jourEtHeureLocaux(new Date()).jour.getTime());
+  const jours = [];
+  for (let t = fin; t >= f.du.getTime(); t -= 86_400_000) {
+    const jour = new Date(t);
+    const cle = ymd(jour);
+    const v = ventes.get(cle);
+    const a = activite.get(cle);
+    // Comme les chiffres du haut : les parcours invités quand la borne en envoie, sinon les séances arrivées au paiement
+    const parcoursJour = parcours.get(cle);
+    const prises = parcoursJour ?? n(a?.prises);
+    const achetees = n(a?.achetees);
+    const caTtc = v?.caTtcCents ?? 0;
+    const caHt = v?.caHtCents ?? 0;
+    const privTtc = v?.privatisationTtcCents ?? 0;
+    const privHt = v?.privatisationHtCents ?? 0;
+    const actif = caTtc > 0 || privTtc > 0 || (v?.nbVentes ?? 0) > 0 || prises > 0 || (v?.nbPrivatisations ?? 0) > 0;
+    const ouvert = ouverture ? jourOuvert(ouverture, jour) : true;
+    if (ouverture ? !ouvert && !actif : !actif) continue;
+    jours.push({
+      jour: cle,
+      ouvert,
+      caTtcCents: caTtc,
+      caHtCents: caHt,
+      caTotalTtcCents: caTtc + privTtc,
+      caTotalHtCents: caHt + privHt,
+      nbPrivatisations: v?.nbPrivatisations ?? 0,
+      nbVentes: v?.nbVentes ?? 0,
+      impressionsPayantes: n(a?.impressions),
+      photosPrises: prises,
+      sourcePhotosPrises: parcoursJour === undefined ? ("paiement" as const) : ("parcours" as const),
+      photosAchetees: achetees,
+      tauxConversion: prises ? achetees / prises : 0,
+    });
+  }
+  return jours;
+}
+
+/** Ouverture d'un lieu (saisons, horaires, fermetures), pour le récap jour par jour. */
+const ouvertureLieu = (id: number) =>
+  prisma.lieu.findUnique({ where: { id }, select: { saisonnalite: true, horaires: true, saisons: true, fermetures: true } });
+
 async function comparaisons(f: Filtres) {
   const { precedente, n1 } = periodesComparaison(f);
   const [courant, prec, anN1] = await Promise.all([kpis(f), kpis({ ...f, ...precedente }), kpis({ ...f, ...n1 })]);
@@ -262,13 +325,25 @@ async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
   const apercus = avecPhotos ? await apercusSeances(rows.map((r) => r.pikcloud_uuid as string | null)) : new Map();
   // Sans photo reliée par photo_uuid (borne qui ne l'envoie pas, JSON pas encore reçu) : par borne et heure, comme les Paiements
   const sansPhoto = rows.filter((r) => !(r.pikcloud_uuid && apercus.get(r.pikcloud_uuid as string)?.vignette));
+  // Séance d'un événement booth : photo chez Booth, vignette chargée par le navigateur (docs/photos-booth-dans-regie.md)
+  const booth = avecPhotos
+    ? await seancesBooth(
+        sansPhoto.map((r) => ({
+          id: BigInt(r.id as bigint),
+          borneId: n(r.borne_id),
+          transactionIdModule: r.transaction_id_module as string,
+          pikcloudUuid: (r.pikcloud_uuid as string | null) ?? null,
+        }))
+      )
+    : new Map<bigint, SeanceBooth>();
+  const sansPhotoRegie = sansPhoto.filter((r) => !booth.has(BigInt(r.id as bigint)));
   const approches = avecPhotos
-    ? await apercusParBorneEtHeure(sansPhoto.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date, transactionIdModule: r.transaction_id_module as string })))
+    ? await apercusParBorneEtHeure(sansPhotoRegie.map((r) => ({ id: BigInt(r.id as bigint), borneId: n(r.borne_id), horodatage: r.horodatage as Date, transactionIdModule: r.transaction_id_module as string })))
     : new Map<bigint, never>();
   // Toujours sans photo : pourquoi (retour de Seb du 07/12 : « à cause de quoi ? »)
   const raisons = avecPhotos
     ? await raisonsSansPhoto(
-        sansPhoto
+        sansPhotoRegie
           .filter((r) => !approches.get(BigInt(r.id as bigint))?.vignette)
           .map((r) => ({
             id: BigInt(r.id as bigint),
@@ -280,24 +355,30 @@ async function dernieresVentes(f: Filtres, avecPhotos: boolean) {
           }))
       )
     : new Map<bigint, string>();
-  return rows.map((r) => ({
-    raisonSansPhoto: raisons.get(BigInt(r.id as bigint)) ?? null,
-    photoUrl:
-      (r.pikcloud_uuid ? apercus.get(r.pikcloud_uuid as string)?.vignette : null) ||
-      approches.get(BigInt(r.id as bigint))?.vignette ||
-      urlPhoto(r.pikcloud_uuid as string | null),
-    id: String(r.id),
-    horodatage: r.horodatage as Date,
-    montantTtcCents: n(r.montant_ttc_cents),
-    montantHtCents: n(r.montant_ht_cents),
-    produitCode: r.produit_code as string,
-    produitLibelle: r.produit_libelle as string | null,
-    nbTirages: n(r.nb_tirages),
-    moyenPaiement: r.moyen as string,
-    lieuId: n(r.lieu_id),
-    lieu: r.enseigne as string,
-    borne: r.identifiant as string,
-  }));
+  return rows.map((r) => {
+    const b = booth.get(BigInt(r.id as bigint));
+    return {
+      // Photo chez Booth : la raison ne s'affiche que si sa vignette ne se charge pas (404 chez Booth)
+      raisonSansPhoto: b ? raisonBooth(b) : (raisons.get(BigInt(r.id as bigint)) ?? null),
+      photoUrl:
+        (r.pikcloud_uuid ? apercus.get(r.pikcloud_uuid as string)?.vignette : null) ||
+        (b && vignetteBooth(b)) ||
+        approches.get(BigInt(r.id as bigint))?.vignette ||
+        urlPhoto(r.pikcloud_uuid as string | null),
+      photoBooth: !!b,
+      id: String(r.id),
+      horodatage: r.horodatage as Date,
+      montantTtcCents: n(r.montant_ttc_cents),
+      montantHtCents: n(r.montant_ht_cents),
+      produitCode: r.produit_code as string,
+      produitLibelle: r.produit_libelle as string | null,
+      nbTirages: n(r.nb_tirages),
+      moyenPaiement: r.moyen as string,
+      lieuId: n(r.lieu_id),
+      lieu: r.enseigne as string,
+      borne: r.identifiant as string,
+    };
+  });
 }
 
 /** Commissions des périodes calculées comprises dans la période affichée (réservé admin). */
@@ -366,7 +447,7 @@ statsRouter.get(
     const gran = granularite.parse(req.query.granularite);
     const { n1 } = periodesComparaison(f);
 
-    const [kpi, s, sN1, cl, p, commissions, heures, dernieres] = await Promise.all([
+    const [kpi, s, sN1, cl, p, commissions, heures, dernieres, recap] = await Promise.all([
       comparaisons(f),
       serie(f, gran),
       serie({ ...f, ...n1 }, gran, 1),
@@ -375,6 +456,10 @@ statsRouter.get(
       (await userCan(req, "ventes.marges_view")) ? commissionsPeriode(f) : Promise.resolve(null),
       parHeure(f),
       userCan(req, "medias.view").then((voit) => dernieresVentes(f, voit)),
+      // Récap jour par jour, sur plus d'un jour ; un seul lieu choisi : d'après ses jours d'ouverture
+      ymd(f.du) === ymd(f.au)
+        ? Promise.resolve([])
+        : (f.lieuId?.length === 1 ? ouvertureLieu(f.lieuId[0]) : Promise.resolve(null)).then((o) => recapJours(f, o ?? undefined)),
     ]);
 
     res.json({
@@ -388,6 +473,7 @@ statsRouter.get(
       commissions,
       parHeure: heures,
       dernieresVentes: dernieres,
+      recapJours: recap,
     });
   })
 );
@@ -475,6 +561,8 @@ statsRouter.get(
       where: { id: lieuId },
       select: { saisonnalite: true, horaires: true, saisons: true, fermetures: true },
     });
+    // Récap jour par jour de la période (jours d'ouverture du lieu), sur plus d'un jour
+    const recap = ymd(f.du) === ymd(f.au) ? Promise.resolve([]) : recapJours(f, ouverture);
     const debutPeriode = new Date(f.du.getTime() - 86_400_000);
     const finPeriode = new Date(f.au.getTime() + 2 * 86_400_000);
     const dispos = await Promise.all(
@@ -554,6 +642,7 @@ statsRouter.get(
       })),
       // Dernières ventes du lieu sur la période (retour de Sébastien du 16/11), comme sur le tableau de bord
       dernieresVentes: await dernieresVentes(f, await userCan(req, "medias.view")),
+      recapJours: await recap,
     });
   })
 );

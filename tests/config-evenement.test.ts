@@ -3,9 +3,10 @@ import { controler, genererCodeEvenement, reglagesParDefaut, reglagesSchema, typ
 import { genererConfig } from "../src/config-evenement/generation.js";
 
 // userSettings de l'export étalon FJT5 (La Ruche, 19/10/2026), sauf allowPromoCode (vrai en régie, CDC § 13.3)
+// et mirrorView (faux en régie depuis le 09/12/2026)
 const ETALON_FJT5 = {
   enableBlackAndWhiteFilter: false, enableColorFilter: true, enableCustomFilter: false, enableForm: false, enableGreenScreen: false,
-  allowMultiPrinting: true, allowPrinting: true, enableSepiaFilter: false, firstShootCountDown: 3, multiPrintingLimit: 20, mirrorView: true,
+  allowMultiPrinting: true, allowPrinting: true, enableSepiaFilter: false, firstShootCountDown: 3, multiPrintingLimit: 20, mirrorView: false,
   enableRemoveBG: false, removeBgToken: "", showRemainingSheets: true, otherShootsCountDown: 2, watchdogNotificationDelay: 10,
   watchdogTimeoutDelay: 80, printerAutoDetect: true, shutterSound: true, greenScreenAutoSet: true, enablePrintTpeCb: false, printPrice: 3.5,
   payMode: "hexapay", hexaDir: "C:/Hexapay/", allowPromoCode: true,
@@ -61,13 +62,26 @@ describe("config.json d'un événement régie", () => {
     const u = generer(r).userSettings;
     expect(u).toMatchObject({
       uiKit: "cabine", cabineTitle: "CABINE PHOTO", cabineKeys: ["1", "2", "3", "4"], cabineShowKeys: false,
-      mirrorScreen: true, mirrorView: true, illustrationSet: "chic",
+      mirrorScreen: true, mirrorView: false, illustrationSet: "chic",
     });
     expect(u).not.toHaveProperty("welcomeIllustrationSet");
     expect(u).not.toHaveProperty("previewFillHoles");
     // Nightlife : rien de la cabine
     expect(generer(laRuche()).userSettings).not.toHaveProperty("cabineTitle");
     expect(reglagesSchema.parse(r).theme).toBe("cabine");
+  });
+
+  it("événement gratuit : le paiement est coupé à la borne, la grille reste dans le fichier", () => {
+    const r = laRuche();
+    expect(generer(r).userSettings.enablePayment).toBe(true);
+    r.tarifs.gratuit = true;
+    const u = generer(r).userSettings;
+    expect(u.enablePayment).toBe(false);
+    expect(u.printPrice).toBe(3.5);
+    expect(controler(r, true)).toContainEqual({ niveau: "avertissement", message: "Événement gratuit : la borne ne fera rien payer, les tirages sont offerts." });
+    // Fiches enregistrées avant : payantes
+    const { gratuit: _, ...tarifs } = laRuche().tarifs;
+    expect(reglagesSchema.parse({ ...laRuche(), tarifs }).tarifs.gratuit).toBe(false);
   });
 
   it("un prix unique désactive la grille dégressive", () => {

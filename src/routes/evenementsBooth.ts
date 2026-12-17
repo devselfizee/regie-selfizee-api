@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
-import { verifierAccesLieu, type UtilisateurRequest } from "../middleware/utilisateur.js";
+import { perimetreLieux, verifierAccesLieu, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
 import { heureSchema, instantsDe } from "../config-evenement/reglages.js";
 import { jourIso } from "../config-evenement/programmeBorne.js";
@@ -94,16 +94,51 @@ async function creneauDe(lieuId: number, bid: number) {
   return e;
 }
 
+type Utilisateur = UtilisateurRequest["utilisateur"];
+
+/** Les autres lieux où ces codes sont programmés, une ligne par code et par lieu. */
+const programmesAilleurs = (codes: string[], lieuId: number) =>
+  prisma.evenementBooth.findMany({
+    where: { code: { in: codes }, lieuId: { not: lieuId } },
+    select: { code: true, lieuId: true, lieu: { select: { commercialId: true } } },
+    distinct: ["code", "lieuId"],
+  });
+
+/** Ce lieu est-il hors du périmètre de l'utilisateur ? Même règle que verifierAccesLieu. */
+function horsPerimetre(u: Utilisateur, a: { lieuId: number; lieu: { commercialId: number | null } }) {
+  const p = perimetreLieux(u);
+  if (!p) return false;
+  return p.lieuIds ? !p.lieuIds.includes(a.lieuId) : a.lieu.commercialId !== p.commercialId;
+}
+
+/**
+ * Le zip sur mesure est celui du code, servi sur tous les lieux où il est programmé : le déposer, le cocher ou le
+ * décocher, et le télécharger demandent l'accès à chacun de ces lieux (revue du 03/12/2026). Sans cette règle, un compte
+ * limité au lieu A programmait chez lui le code d'un événement du lieu B (le code n'est pas vérifié auprès de booth) et
+ * en remplaçait le zip, que les bornes de B installent seules : prix, paiement, cadres, adresse du QR.
+ */
+async function verifierAccesZip(u: Utilisateur, code: string, lieuId: number) {
+  if (!perimetreLieux(u)) return;
+  if ((await programmesAilleurs([code], lieuId)).some((a) => horsPerimetre(u, a))) {
+    throw new HttpError(
+      403,
+      "ZIP_AUTRES_LIEUX",
+      `Le code ${code} est aussi programmé sur un lieu que vous ne gérez pas, où son zip est servi aussi : seule une personne qui gère tous ces lieux peut déposer, retirer ou télécharger ce zip.`
+    );
+  }
+}
+
 /**
  * Les créneaux avec l'état du zip sur mesure de leur code (null : jamais déposé) et le nombre d'autres lieux où ce code
- * est programmé (le zip y est servi aussi). Seulement un nombre : ces lieux peuvent être hors du périmètre de l'utilisateur.
+ * est programmé (le zip y est servi aussi). Seulement un nombre : ces lieux peuvent être hors du périmètre de l'utilisateur ;
+ * `zipVerrouille` dit alors que le zip de ce code lui est fermé (verifierAccesZip).
  */
-async function avecZip(lieuId: number, lignes: Ligne[]) {
+async function avecZip(u: Utilisateur, lieuId: number, lignes: Ligne[]) {
   const codes = [...new Set(lignes.map((e) => e.code))];
   const [zips, ailleurs] = codes.length
     ? await Promise.all([
         prisma.zipBooth.findMany({ where: { code: { in: codes } }, select: { ...selectionZipBooth, nomFichier: true, deposePar: { select: { prenom: true, nom: true } } } }),
-        prisma.evenementBooth.findMany({ where: { code: { in: codes }, lieuId: { not: lieuId } }, select: { code: true, lieuId: true }, distinct: ["code", "lieuId"] }),
+        programmesAilleurs(codes, lieuId),
       ])
     : [[], []];
   const etats = new Map(
@@ -126,7 +161,10 @@ async function avecZip(lieuId: number, lignes: Ligne[]) {
         ] as const)
     )
   );
-  return lignes.map((e) => ({ ...versJson(e), zip: etats.get(e.code) ?? null, autresLieux: ailleurs.filter((a) => a.code === e.code).length }));
+  return lignes.map((e) => {
+    const lieux = ailleurs.filter((a) => a.code === e.code);
+    return { ...versJson(e), zip: etats.get(e.code) ?? null, autresLieux: lieux.length, zipVerrouille: lieux.some((a) => horsPerimetre(u, a)) };
+  });
 }
 
 // GET /api/lieux/:id/evenements-booth — les créneaux du lieu, du plus récent au plus ancien, avec leur zip sur mesure
@@ -137,7 +175,7 @@ evenementsBoothRouter.get(
     const lieuId = Number(req.params.id);
     await verifierAccesLieu(req.utilisateur, lieuId);
     const liste = await prisma.evenementBooth.findMany({ where: { lieuId }, select: selection, orderBy: [{ dateDebut: "desc" }, { id: "desc" }] });
-    res.json(await avecZip(lieuId, liste));
+    res.json(await avecZip(req.utilisateur, lieuId, liste));
   })
 );
 
@@ -158,7 +196,7 @@ evenementsBoothRouter.post(
     await prisma.auditLog.create({
       data: { userId: req.utilisateur?.id ?? null, entite: "evenement_booth", entiteId: String(e.id), action: "CREATION", apres: { lieuId, ...s } },
     });
-    res.status(201).json((await avecZip(lieuId, [e]))[0]);
+    res.status(201).json((await avecZip(req.utilisateur, lieuId, [e]))[0]);
   })
 );
 
@@ -181,7 +219,7 @@ evenementsBoothRouter.put(
     await prisma.auditLog.create({
       data: { userId: req.utilisateur?.id ?? null, entite: "evenement_booth", entiteId: String(e.id), action: "MODIFICATION", avant: versJson(avant), apres: { lieuId, ...s } },
     });
-    res.json((await avecZip(lieuId, [e]))[0]);
+    res.json((await avecZip(req.utilisateur, lieuId, [e]))[0]);
   })
 );
 
@@ -213,7 +251,7 @@ evenementsBoothRouter.put(
     await verifierAccesLieu(req.utilisateur, lieuId);
     const e = await creneauDe(lieuId, Number(req.params.bid));
     const { actif } = z.object({ actif: z.boolean() }).parse(req.body);
-    if (e.parDefaut === actif) return res.json((await avecZip(lieuId, [e]))[0]);
+    if (e.parDefaut === actif) return res.json((await avecZip(req.utilisateur, lieuId, [e]))[0]);
     const auteur = req.utilisateur?.id ?? null;
     if (actif) {
       const precedent = await prisma.evenementBooth.findFirst({ where: { lieuId, parDefaut: true }, select: selection });
@@ -237,7 +275,7 @@ evenementsBoothRouter.put(
         }),
       ]);
     }
-    res.json((await avecZip(lieuId, [{ ...e, parDefaut: actif }]))[0]);
+    res.json((await avecZip(req.utilisateur, lieuId, [{ ...e, parDefaut: actif }]))[0]);
   })
 );
 
@@ -271,6 +309,7 @@ evenementsBoothRouter.post(
     const lieuId = Number(req.params.id);
     await verifierAccesLieu(req.utilisateur, lieuId);
     const e = await creneauDe(lieuId, Number(req.params.bid));
+    await verifierAccesZip(req.utilisateur, e.code, lieuId);
     if (!req.is(TYPES_ZIP)) throw new HttpError(415, "TYPE_ZIP", "Envoyez le fichier zip lui-même (Content-Type: application/zip).");
     // Refus avant de lire le corps quand la taille annoncée suffit à le dire (le reste est compté pendant l'écriture)
     if (Number(req.headers["content-length"]) > maxZipBooth()) throw new HttpError(413, "ZIP_TROP_GROS", `Le zip dépasse ${mo(maxZipBooth())}.`);
@@ -279,7 +318,7 @@ evenementsBoothRouter.post(
       throw new HttpError(409, "CODE_REGIE", `${e.code} est aussi le code d'un événement de la Régie : changez le code du créneau.`);
     }
     await deposerZipBooth(req, { code: e.code, nomFichier: nomFichierDe(req.get("X-Nom-Fichier")), deposeParId: req.utilisateur?.id ?? null, lieuId, creneauId: e.id });
-    res.status(201).json((await avecZip(lieuId, [e]))[0]);
+    res.status(201).json((await avecZip(req.utilisateur, lieuId, [e]))[0]);
   })
 );
 
@@ -294,6 +333,7 @@ evenementsBoothRouter.put(
     await verifierAccesLieu(req.utilisateur, lieuId);
     const e = await creneauDe(lieuId, Number(req.params.bid));
     const { actif } = z.object({ actif: z.boolean() }).parse(req.body);
+    await verifierAccesZip(req.utilisateur, e.code, lieuId);
     const zb = await prisma.zipBooth.findUnique({ where: { code: e.code }, select: selectionZipBooth });
     if (actif) {
       if (!zb || zb.version === 0) throw new HttpError(400, "PAS_DE_ZIP", "Déposez d'abord le zip de l'événement.");
@@ -310,7 +350,7 @@ evenementsBoothRouter.put(
         }),
       ]);
     }
-    res.json((await avecZip(lieuId, [e]))[0]);
+    res.json((await avecZip(req.utilisateur, lieuId, [e]))[0]);
   })
 );
 
@@ -322,6 +362,8 @@ evenementsBoothRouter.get(
     const lieuId = Number(req.params.id);
     await verifierAccesLieu(req.utilisateur, lieuId);
     const e = await creneauDe(lieuId, Number(req.params.bid));
+    // Le zip d'un code programmé ailleurs porte le config.json de l'événement (mot de passe du tableau de bord compris)
+    await verifierAccesZip(req.utilisateur, e.code, lieuId);
     const zb = await prisma.zipBooth.findUnique({ where: { code: e.code }, select: { version: true } });
     if (!zb || zb.version === 0 || !(await existe(cheminZipBooth(e.code, zb.version)))) throw new HttpError(404, "INTROUVABLE", "Aucun zip déposé pour ce code");
     res.setHeader("Content-Disposition", `attachment; filename="${e.code}-v${zb.version}.zip"`);
