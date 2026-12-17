@@ -19,6 +19,7 @@ export const LIBELLES: Record<TypeAlerte, string> = {
   CONSOMMABLES: "Consommables",
   BORNE_NON_AFFECTEE: "Borne non affectée",
   ECART_RAPPROCHEMENT: "Écart de rapprochement",
+  ASSISTANCE_INVITE: "Demande d'un invité",
 };
 
 /** Canaux par niveau : les INFO n'arrivent que dans le récapitulatif quotidien. */

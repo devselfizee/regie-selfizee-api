@@ -5,6 +5,7 @@ import { asynchrone, HttpError } from "../lib/http.js";
 import { FUSEAU_METIER } from "../lib/temps.js";
 import { perimetreLieux, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { ficheSeance, seancesVers } from "../assistance/ficheSeance.js";
+import { conversationsRecentes } from "../assistance/conversations.js";
 import { analyserIdentifiantSeance } from "../assistance/verdict.js";
 
 // Assistance aux invités, étape 1 (16/12/2026) : « que s'est-il passé pour cette séance ? », en lecture seule.
@@ -55,5 +56,21 @@ assistanceRouter.get(
     const r = await seancesVers(f.borne, f.vers, { margeMin: f.marge, carte: f.carte }, perimetreLieux(req.utilisateur));
     if (!r) throw new HttpError(404, "INTROUVABLE");
     res.json(r);
+  })
+);
+
+// GET /api/assistance/conversations[?lieuId=][&humain=1][&seance=S513-20261212-K7PX2M] — les 100 dernières conversations
+// d'invités avec la page d'assistance (étape 3), messages et contact laissé compris, pour reprendre un dossier
+assistanceRouter.get(
+  "/conversations",
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const f = z
+      .object({
+        lieuId: z.coerce.number().int().positive().optional(),
+        humain: z.enum(["0", "1"]).optional(),
+        seance: z.string().trim().max(100).optional(),
+      })
+      .parse(req.query);
+    res.json(await conversationsRecentes(perimetreLieux(req.utilisateur), { lieuId: f.lieuId, humain: f.humain === "1", seance: f.seance }));
   })
 );

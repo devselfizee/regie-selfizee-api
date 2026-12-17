@@ -12,6 +12,7 @@ import { purgerJournal } from "./config-evenement/programmeBorne.js";
 import { envoyerEnAttente } from "./souvenir/envois.js";
 import { mqttActif } from "./mqtt/config.js";
 import { demarrerCollecteur, purgerEvenementsAppareils } from "./mqtt/collecteur.js";
+import { purgerAssistance } from "./assistance/conversations.js";
 
 const MINUTE = 60_000;
 const HEURE_RECAP = 8; // récapitulatif quotidien des alertes, heure de Paris
@@ -105,9 +106,17 @@ export function demarrerPlanificateur() {
   }
   setInterval(purgeMqtt, 6 * 60 * MINUTE);
 
+  // Page d'assistance : messages et contacts des invités effacés après ASSISTANCE_RETENTION_JOURS (30 par défaut)
+  const purgeAssistance = () =>
+    purgerAssistance()
+      .then((n) => n && console.log(`Assistance : ${n} conversation(s) purgée(s) (rétention)`))
+      .catch((err) => console.error("Purge des conversations d'assistance :", err));
+  setInterval(purgeAssistance, 6 * 60 * MINUTE);
+
   setTimeout(() => {
     purgeSouvenir();
     purgeJournal();
+    purgeAssistance();
     reversements();
     alertes();
     donneesExternes();

@@ -23,6 +23,7 @@ import { previsionsRouter } from "./routes/previsions.js";
 import { prospectsRouter } from "./routes/prospects.js";
 import { ventesRouter } from "./routes/ventes.js";
 import { assistanceRouter } from "./routes/assistance.js";
+import { assistanceInviteRouter } from "./routes/assistanceInvite.js";
 import { cartesTestRouter } from "./routes/cartesTest.js";
 import { codesRemiseRouter } from "./routes/codesRemise.js";
 import { cartesLieuRouter } from "./routes/cartesLieu.js";
@@ -115,6 +116,9 @@ export function creerApp() {
 
   // Page souvenir (myevent.selfizee.fr) : séances et codes pour son serveur (secret partagé), visuels sur URL signée
   app.use("/souvenir/v1", express.json({ limit: "8kb" }), souvenirRouter);
+
+  // Page d'assistance des invités (page-assistance) : conversations sur une séance, pour son serveur (secret partagé)
+  app.use("/assistance/v1", express.json({ limit: "8kb" }), assistanceInviteRouter);
 
   // Plateforme RGPD (rgpd.orkessi.com, dev : rgpd.orkessidev.com) : données d'une adresse sur le lien chiffré envoyé par mail, sans connexion
   app.use(
@@ -212,7 +216,7 @@ export function creerApp() {
   app.use("/api/previsions", requirePerm("ventes.view"), previsionsRouter);
   app.use("/api/prospects", requirePerm("prospects.view"), prospectsRouter);
   app.use("/api/ventes", requirePerm("paiements.view"), ventesRouter);
-  // Assistance aux invités : fiche d'une séance (débité ou non, impression, état de la borne), en lecture seule
+  // Assistance aux invités : fiche d'une séance (débité ou non, impression, état de la borne) et conversations des invités, en lecture seule
   app.use("/api/assistance", requirePerm("paiements.view"), assistanceRouter);
   app.use("/api/cartes-test", requirePerm("cartes_test.edit"), cartesTestRouter);
   app.use("/api/codes-remise", requirePerm("codes_remise.view"), codesRemiseRouter);

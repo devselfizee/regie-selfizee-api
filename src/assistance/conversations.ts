@@ -1,0 +1,216 @@
+import { Prisma, type AssistanceConversation } from "@prisma/client";
+import { prisma } from "../lib/prisma.js";
+import { notifierAlertes } from "../alertes/notifications.js";
+import { ficheSeance, seancesVers, type FicheSeance, type PerimetreSeances } from "./ficheSeance.js";
+import { ecrireJeton } from "./jeton.js";
+import { motifAutomatique, reponse, statutInvite, type Bouton, type StatutInvite } from "./reponses.js";
+
+// Conversations de la page d'assistance (étape 3, 17/12/2026) : l'invité touche un bouton, le serveur relit la fiche
+// de sa séance et répond. Une personne est prévenue par une alerte de la Régie quand l'invité le demande, ou toute
+// seule quand la fiche le demande (payé et tirage sans doute pas sorti, ou rien de sûr).
+
+/** Messages de l'invité par conversation */
+export const MAX_MESSAGES = 40;
+/** La recherche par borne et heure ne remonte pas plus loin */
+const RECHERCHE_JOURS = 7;
+const RECHERCHE_MARGE_MIN = 20;
+const RECHERCHE_MAX = 6;
+
+export class RefusAssistance extends Error {
+  constructor(public code: "LIMITE") {
+    super(code);
+  }
+}
+
+export interface VueConversation {
+  id: string;
+  langue: string;
+  seance: {
+    /** Code de la séance, à donner à la personne qui reprend le dossier */
+    code: string;
+    borne: string;
+    lieu: string | null;
+    /** Début de la séance, à défaut heure du premier paiement */
+    le: Date | null;
+  };
+  statut: StatutInvite;
+  humainPrevenu: boolean;
+  contactLaisse: boolean;
+  messages: { id: number; auteur: string; code: string | null; donnees: unknown; texte: string | null; le: Date }[];
+}
+
+const heureSeance = (f: FicheSeance) => f.seance.debut ?? f.paiement.paiements[0]?.le ?? null;
+const euros = (cents: number) => `${(cents / 100).toFixed(2).replace(".", ",")} €`;
+
+async function vue(c: AssistanceConversation, f: FicheSeance): Promise<VueConversation> {
+  const messages = await prisma.assistanceMessage.findMany({ where: { conversationId: c.id }, orderBy: { id: "asc" } });
+  return {
+    id: c.id,
+    langue: c.langue,
+    seance: { code: f.seance.code, borne: f.seance.borne, lieu: f.seance.lieu?.enseigne ?? null, le: heureSeance(f) },
+    statut: statutInvite(f),
+    humainPrevenu: !!c.humainPrevenuLe,
+    contactLaisse: !!c.contact,
+    messages: messages.map((m) => ({ id: m.id, auteur: m.auteur, code: m.code, donnees: m.donnees, texte: m.texte, le: m.createdAt })),
+  };
+}
+
+type Motif = "demande" | "geste_a_prevoir" | "a_verifier";
+
+const PHRASES: Record<Motif, (f: FicheSeance) => string> = {
+  demande: () => "un invité demande à parler à quelqu'un",
+  geste_a_prevoir: (f) => `un invité a payé ${euros(f.paiement.montantDebiteCents)} et son tirage n'est sans doute pas sorti`,
+  a_verifier: () => "un invité demande s'il a été débité et la Régie ne peut pas conclure seule",
+};
+
+/** L'état du paiement, dit à l'équipe */
+const ETATS: Record<FicheSeance["paiement"]["verdict"], (f: FicheSeance) => string> = {
+  debite: (f) => `débité de ${euros(f.paiement.montantDebiteCents)}`,
+  non_debite: () => "non débité",
+  rembourse: () => "remboursé",
+  incertain: () => "débit incertain",
+  inconnu: () => "rien reçu de la borne pour cette séance",
+};
+
+/**
+ * Prévient une personne : une alerte de la Régie par séance et par raison (la demande de l'invité, ou la fiche), envoyée
+ * par le circuit des alertes. Une alerte automatique n'est pas levée si la séance en a déjà une. Le contact de l'invité
+ * n'est jamais écrit dans l'alerte : il se lit dans la conversation.
+ */
+async function prevenir(c: AssistanceConversation, f: FicheSeance, motif: Motif, maintenant: Date): Promise<AssistanceConversation> {
+  const prefixe = `ASSISTANCE_INVITE:${c.seance}:`;
+  const cle = `${prefixe}${motif === "demande" ? "demande" : "fiche"}`;
+  let alerte = await prisma.alerte.findFirst({ where: { cleDedup: motif === "demande" ? cle : { startsWith: prefixe } } });
+  if (!alerte) {
+    const ou = `${f.seance.borne}${f.seance.lieu ? ` (${f.seance.lieu.enseigne})` : ""}`;
+    try {
+      alerte = await prisma.alerte.create({
+        data: {
+          type: "ASSISTANCE_INVITE",
+          niveau: "WARNING",
+          lieuId: c.lieuId,
+          borneId: c.borneId,
+          detecteeLe: maintenant,
+          cleDedup: cle,
+          message: `${ou} : ${PHRASES[motif](f)} (séance ${c.seance}, ${ETATS[f.paiement.verdict](f)})`,
+          valeurs: { conversationId: c.id, seance: c.seance, motif, verdict: f.paiement.verdict, suite: f.suite.code } as Prisma.InputJsonValue,
+        },
+      });
+      // L'envoi ne doit jamais faire échouer la réponse à l'invité
+      await notifierAlertes([alerte]).catch((err) => console.error("Assistance : notification de l'alerte :", err));
+    } catch (err) {
+      if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) throw err;
+      alerte = await prisma.alerte.findUnique({ where: { cleDedup: cle } });
+    }
+  }
+  return prisma.assistanceConversation.update({
+    where: { id: c.id },
+    data: {
+      humainPrevenuLe: c.humainPrevenuLe ?? maintenant,
+      humainMotif: motif === "demande" ? "demande" : (c.humainMotif ?? motif),
+      alerteId: alerte?.id ?? c.alerteId,
+    },
+  });
+}
+
+/** Ouvre une conversation sur une séance. null : séance d'une borne inconnue. */
+export async function ouvrir(seance: string, langue: string, maintenant = new Date()): Promise<VueConversation | null> {
+  const f = await ficheSeance(seance, null, maintenant);
+  if (!f) return null;
+  const borne = await prisma.borne.findFirst({ where: { identifiant: f.seance.borne, supprimeLe: null }, select: { id: true } });
+  let c = await prisma.assistanceConversation.create({
+    data: { seance: f.seance.identifiant, borneId: borne?.id ?? null, lieuId: f.seance.lieu?.id ?? null, langue },
+  });
+  const auto = motifAutomatique(statutInvite(f));
+  if (auto) c = await prevenir(c, f, auto, maintenant);
+  return vue(c, f);
+}
+
+const lisible = (id: string) => prisma.assistanceConversation.findFirst({ where: { id, purgeeLe: null } });
+
+/** La conversation avec le statut de la séance relu à l'instant. null : inconnue ou purgée. */
+export async function lire(id: string, maintenant = new Date()): Promise<VueConversation | null> {
+  const c = await lisible(id);
+  const f = c && (await ficheSeance(c.seance, null, maintenant));
+  return c && f ? vue(c, f) : null;
+}
+
+/** L'invité touche un bouton : son message et la réponse sont enregistrés. null : conversation inconnue ou purgée. */
+export async function repondre(
+  id: string,
+  m: { bouton: Bouton; contact?: string; texte?: string },
+  maintenant = new Date()
+): Promise<VueConversation | null> {
+  let c = await lisible(id);
+  const f = c && (await ficheSeance(c.seance, null, maintenant));
+  if (!c || !f) return null;
+  if ((await prisma.assistanceMessage.count({ where: { conversationId: id, auteur: "invite" } })) >= MAX_MESSAGES) throw new RefusAssistance("LIMITE");
+
+  await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "invite", code: m.bouton, texte: m.bouton === "humain" ? (m.texte ?? null) : null } });
+  const statut = statutInvite(f);
+  if (m.bouton === "humain") {
+    if (m.contact) c = await prisma.assistanceConversation.update({ where: { id }, data: { contact: m.contact } });
+    c = await prevenir(c, f, "demande", maintenant);
+  } else {
+    // La fiche a pu changer depuis l'ouverture (vente arrivée entre-temps)
+    const auto = motifAutomatique(statut);
+    if (auto && !c.humainPrevenuLe) c = await prevenir(c, f, auto, maintenant);
+  }
+  const r = reponse(m.bouton, statut, !!c.contact);
+  await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "assistant", code: r.code, donnees: r.donnees as unknown as Prisma.InputJsonValue } });
+  return vue(c, f);
+}
+
+/**
+ * Sans QR code de séance (autocollant de la borne) : les séances de la borne autour d'une heure, la plus proche
+ * d'abord, chacune avec son jeton. `carte` : 4 derniers chiffres, pour ne garder que la sienne. null : borne inconnue.
+ */
+export async function rechercher(borne: string, vers: Date, carte: string | undefined, maintenant = new Date()) {
+  const ecart = maintenant.getTime() - vers.getTime();
+  if (ecart > RECHERCHE_JOURS * 86_400_000 || ecart < -RECHERCHE_MARGE_MIN * 60_000) return { seances: [] };
+  const r = await seancesVers(borne, vers, { margeMin: RECHERCHE_MARGE_MIN, carte }, null, maintenant);
+  if (!r) return null;
+  return {
+    seances: r.seances.slice(0, RECHERCHE_MAX).map((f) => ({
+      jeton: ecrireJeton(f.seance.identifiant, undefined, maintenant.getTime()),
+      le: heureSeance(f),
+      // Ce que l'invité a vu sur le terminal : le montant demandé, payé ou non
+      montantCents: f.paiement.paiements.find((p) => p.statut !== "REMBOURSEE")?.montantCents ?? null,
+    })),
+  };
+}
+
+const retentionJours = () => {
+  const n = Number(process.env.ASSISTANCE_RETENTION_JOURS);
+  return Number.isInteger(n) && n > 0 ? n : 30;
+};
+
+/** Après la rétention : messages et contact effacés, la conversation reste comme compteur (séance, lieu, dates). */
+export async function purgerAssistance(maintenant = new Date()): Promise<number> {
+  const avant = new Date(maintenant.getTime() - retentionJours() * 86_400_000);
+  const where = { purgeeLe: null, createdAt: { lt: avant } };
+  await prisma.assistanceMessage.deleteMany({ where: { conversation: where } });
+  const { count } = await prisma.assistanceConversation.updateMany({ where, data: { contact: null, purgeeLe: maintenant } });
+  return count;
+}
+
+/** Régie : les conversations récentes des lieux de l'utilisateur, avec leurs messages. */
+export async function conversationsRecentes(perimetre: PerimetreSeances, filtres: { lieuId?: number; humain?: boolean; seance?: string }) {
+  let lieux: number[] | null = null;
+  if (perimetre?.lieuIds) lieux = perimetre.lieuIds;
+  else if (perimetre?.commercialId)
+    lieux = (await prisma.lieu.findMany({ where: { commercialId: perimetre.commercialId }, select: { id: true } })).map((l) => l.id);
+  return prisma.assistanceConversation.findMany({
+    where: {
+      AND: [
+        lieux ? { lieuId: { in: lieux } } : {},
+        filtres.lieuId ? { lieuId: filtres.lieuId } : {},
+        filtres.humain ? { humainPrevenuLe: { not: null } } : {},
+        filtres.seance ? { seance: filtres.seance } : {},
+      ],
+    },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+    include: { messages: { orderBy: { id: "asc" } } },
+  });
+}

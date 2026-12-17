@@ -1109,6 +1109,8 @@ enum TypeAlerte {
   CONSOMMABLES
   BORNE_NON_AFFECTEE
   ECART_RAPPROCHEMENT
+  // Page d'assistance (17/12/2026) : un invité demande une personne, ou sa séance en demande une (payé sans tirage)
+  ASSISTANCE_INVITE
 }
 
 enum NiveauAlerte {
@@ -2396,4 +2398,52 @@ model EvenementAppareil {
   @@index([borneId, recuLe])
   @@index([recuLe])
   @@map("evenements_appareils")
+}
+
+// ─── Assistance aux invités (17/12/2026) ───
+// Conversation d'un invité avec la page d'assistance (QR code de la borne), sur une séance. Aucun nom, aucune donnée de
+// carte ; `contact` n'est rempli que si l'invité demande à être recontacté. Purge : messages et contact effacés après
+// ASSISTANCE_RETENTION_JOURS (30 par défaut), la ligne reste comme compteur.
+model AssistanceConversation {
+  id              String    @id @default(uuid()) @db.Uuid
+  // Identifiant de la séance : <borne>-<AAAAMMJJ>-<code>
+  seance          String    @db.VarChar(100)
+  borneId         Int?      @map("borne_id")
+  lieuId          Int?      @map("lieu_id")
+  langue          String    @db.VarChar(5)
+  // E-mail ou téléphone laissé par l'invité pour être recontacté
+  contact         String?   @db.VarChar(200)
+  humainPrevenuLe DateTime? @map("humain_prevenu_le") @db.Timestamptz(3)
+  // demande : l'invité l'a demandé ; geste_a_prevoir, a_verifier : la fiche de la séance le demandait
+  humainMotif     String?   @map("humain_motif") @db.VarChar(20)
+  alerteId        Int?      @map("alerte_id")
+  purgeeLe        DateTime? @map("purgee_le") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  messages AssistanceMessage[]
+
+  @@index([lieuId, createdAt])
+  @@index([seance])
+  @@index([createdAt])
+  @@map("assistance_conversations")
+}
+
+// Un message : le bouton touché par l'invité (ou son texte), ou la réponse. Les réponses sont gardées en données
+// (verdict, raison, montants) : c'est la page qui écrit la phrase, dans la langue de l'invité.
+model AssistanceMessage {
+  id             Int      @id @default(autoincrement())
+  conversationId String   @map("conversation_id") @db.Uuid
+  // invite | assistant
+  auteur         String   @db.VarChar(10)
+  // Invité : le bouton (debit, photo, humain). Assistant : le type de réponse (paiement, photo, humain)
+  code           String?  @db.VarChar(30)
+  donnees        Json?
+  texte          String?  @db.VarChar(2000)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  conversation AssistanceConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, id])
+  @@map("assistance_messages")
 }
