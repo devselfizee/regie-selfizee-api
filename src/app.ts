@@ -22,6 +22,7 @@ import { rapprochementRouter } from "./routes/rapprochement.js";
 import { previsionsRouter } from "./routes/previsions.js";
 import { prospectsRouter } from "./routes/prospects.js";
 import { ventesRouter } from "./routes/ventes.js";
+import { assistanceRouter } from "./routes/assistance.js";
 import { cartesTestRouter } from "./routes/cartesTest.js";
 import { codesRemiseRouter } from "./routes/codesRemise.js";
 import { cartesLieuRouter } from "./routes/cartesLieu.js";
@@ -211,6 +212,8 @@ export function creerApp() {
   app.use("/api/previsions", requirePerm("ventes.view"), previsionsRouter);
   app.use("/api/prospects", requirePerm("prospects.view"), prospectsRouter);
   app.use("/api/ventes", requirePerm("paiements.view"), ventesRouter);
+  // Assistance aux invités : fiche d'une séance (débité ou non, impression, état de la borne), en lecture seule
+  app.use("/api/assistance", requirePerm("paiements.view"), assistanceRouter);
   app.use("/api/cartes-test", requirePerm("cartes_test.edit"), cartesTestRouter);
   app.use("/api/codes-remise", requirePerm("codes_remise.view"), codesRemiseRouter);
   app.use("/api/cartes-lieu", requirePerm("cartes_lieu.view"), cartesLieuRouter);
