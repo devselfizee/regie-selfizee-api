@@ -260,7 +260,9 @@ const PHRASES: Record<RaisonPaiement, (p: Paiement) => string> = {
     "Le paiement a été accepté, mais le terminal n'a pas confirmé son enregistrement : le débit est probable, pas certain. Il sera vérifié avec le relevé du terminal.",
   vente_manquante: () => "La borne indique un paiement accepté, mais la Régie n'a pas encore reçu la vente : impossible de dire pour l'instant si vous avez été débité.",
   accepte_non_enregistre: () => "Vous n'avez pas été débité : votre carte a été acceptée, mais le paiement n'a pas été enregistré.",
-  abandon_terminal: () => "Vous n'avez pas été débité : le terminal a abandonné le paiement avant l'impression.",
+  // Pas « avant l'impression » : au MANGO CLUB le 13/12/2026 (S306-20261213-AHPJCV), la borne a envoyé une vente annulée
+  // par le terminal alors que l'impression était lancée, puis en erreur de ruban
+  abandon_terminal: () => "Vous n'avez pas été débité : le paiement a été abandonné, rien n'a été enregistré.",
   annule_invite: () => "Vous n'avez pas été débité : le paiement a été annulé.",
   annule: () => "Vous n'avez pas été débité : le paiement a été annulé.",
   refuse_banque: () => "Vous n'avez pas été débité : la carte a été refusée par la banque.",

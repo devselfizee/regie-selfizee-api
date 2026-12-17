@@ -212,6 +212,15 @@ describe("résumé et suite à donner", () => {
     expect(r.suite).toBe("rien");
   });
 
+  it("MANGO CLUB, 13/12 à 03:56 (S306-20261213-AHPJCV) : vente annulée par le terminal, impression lancée, erreur de ruban", () => {
+    const r = conclure(
+      [vente("ANNULEE", 350, { motif: "TERMINAL", moyenPaiement: "AUTRE" })],
+      parcours({ paiementStatut: "annule", passages: [] }),
+      [signe(-3), signe(3, { imprimanteOk: false, erreurs: [{ code: "PRN_ERREUR", message: "Toner error : SDK DNP 0x00020004 Ribbon Error", composant: "imprimante" }] })]
+    );
+    expect(r).toEqual({ resume: "Vous n'avez pas été débité : le paiement a été abandonné, rien n'a été enregistré. L'imprimante était en erreur à ce moment-là.", suite: "rien" });
+  });
+
   it("payé, tout va bien", () => {
     expect(conclure([vente("ACCEPTEE", 800)], parcours(), [signe(2)])).toEqual({ resume: "Vous avez été débité de 8,00 €. L'impression a été lancée.", suite: "rien" });
   });
