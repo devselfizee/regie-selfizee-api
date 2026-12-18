@@ -212,6 +212,9 @@ export const DROITS_COMPTES_REGIE = new Set([
   "ventes.export",
   "pages.paiements.view",
   "paiements.view",
+  // Live monitoring des bornes de ses lieux (18/12/2026) : /supervision et /mqtt/etats limités à ses lieux
+  "pages.monitoring.view",
+  "supervision.view",
   // Configuration des événements de ses lieux
   "evenements.view",
   "evenements.edit",
