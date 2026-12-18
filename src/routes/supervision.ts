@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { TZDate } from "@date-fns/tz";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone } from "../lib/http.js";
 import { perimetreLieux, type UtilisateurRequest } from "../middleware/utilisateur.js";
@@ -22,6 +23,23 @@ export function debutJournee(maintenant = new Date()): Date {
   return new Date(new TZDate(j.getUTCFullYear(), j.getUTCMonth(), j.getUTCDate(), HEURE_DEBUT_JOURNEE, 0, FUSEAU_METIER).getTime());
 }
 
+/**
+ * Condition Prisma sur les bornes : celles installées à cet instant dans un lieu du périmètre (tous ses lieux pour un
+ * client, ceux dont il est le commercial sinon) ; aucune condition sans périmètre (salarié qui voit tout).
+ */
+export function bornesDuPerimetre(p: { commercialId?: number; lieuIds?: number[] } | null, maintenant: Date): Prisma.BorneWhereInput {
+  if (!p) return {};
+  return {
+    affectations: {
+      some: {
+        debut: { lte: maintenant },
+        OR: [{ fin: null }, { fin: { gt: maintenant } }],
+        lieu: { supprimeLe: null, ...(p.lieuIds ? { id: { in: p.lieuIds } } : { commercialId: p.commercialId ?? -1 }) },
+      },
+    },
+  };
+}
+
 const n = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 type Erreur = { code: string; message?: string; composant?: string };
 
@@ -32,18 +50,7 @@ supervisionRouter.get(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     const maintenant = new Date();
     const debut = debutJournee(maintenant);
-    const p = perimetreLieux(req.utilisateur);
-    const dansSesLieux = p
-      ? {
-          affectations: {
-            some: {
-              debut: { lte: maintenant },
-              OR: [{ fin: null }, { fin: { gt: maintenant } }],
-              lieu: { supprimeLe: null, ...(p.lieuIds ? { id: { in: p.lieuIds } } : { commercialId: p.commercialId }) },
-            },
-          },
-        }
-      : {};
+    const dansSesLieux = bornesDuPerimetre(perimetreLieux(req.utilisateur), maintenant);
     const bornes = await prisma.borne.findMany({
       where: { statut: { not: "REFORMEE" }, supprimeLe: null, ...dansSesLieux },
       select: {

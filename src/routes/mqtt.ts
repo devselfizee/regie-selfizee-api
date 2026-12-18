@@ -6,6 +6,7 @@ import { asynchrone, HttpError } from "../lib/http.js";
 import { perimetreLieux, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
 import { configMqtt, mqttActif } from "../mqtt/config.js";
+import { bornesDuPerimetre } from "./supervision.js";
 import { activerCompte, creerCompteAppareil, reinitialiserMotDePasse } from "../mqtt/comptes.js";
 import { IDENTIFIANT, nomCompte, typePrisma } from "../mqtt/sujets.js";
 
@@ -135,21 +136,8 @@ mqttRouter.get(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     // Client ou commercial (Live monitoring) : seulement les appareils des bornes installées en ce moment dans ses lieux
     const p = perimetreLieux(req.utilisateur);
-    const maintenant = new Date();
     const etats = await prisma.etatAppareil.findMany({
-      where: p
-        ? {
-            borne: {
-              affectations: {
-                some: {
-                  debut: { lte: maintenant },
-                  OR: [{ fin: null }, { fin: { gt: maintenant } }],
-                  lieu: { supprimeLe: null, ...(p.lieuIds ? { id: { in: p.lieuIds } } : { commercialId: p.commercialId }) },
-                },
-              },
-            },
-          }
-        : {},
+      where: p ? { borne: bornesDuPerimetre(p, new Date()) } : {},
       orderBy: { cle: "asc" },
     });
     res.json({ actif: mqttActif(), etats: etats.map(ligneEtat) });
