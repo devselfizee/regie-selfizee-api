@@ -2,6 +2,7 @@ import { Router } from "express";
 import { TZDate } from "@date-fns/tz";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone } from "../lib/http.js";
+import { perimetreLieux, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { FUSEAU_METIER } from "../lib/temps.js";
 import { localParis, ouvertA, prochaineOuverture } from "../alertes/ouverture.js";
 
@@ -24,14 +25,27 @@ export function debutJournee(maintenant = new Date()): Date {
 const n = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 type Erreur = { code: string; message?: string; composant?: string };
 
-// GET /api/supervision — toutes les bornes en service : connexion, lieu ouvert ou non, papier, terminal, soirée en cours
+// GET /api/supervision — toutes les bornes en service : connexion, lieu ouvert ou non, papier, terminal, soirée en cours.
+// Client ou commercial : seulement les bornes installées en ce moment dans ses lieux (jamais celles du reste du parc)
 supervisionRouter.get(
   "/",
-  asynchrone(async (_req, res) => {
+  asynchrone<UtilisateurRequest>(async (req, res) => {
     const maintenant = new Date();
     const debut = debutJournee(maintenant);
+    const p = perimetreLieux(req.utilisateur);
+    const dansSesLieux = p
+      ? {
+          affectations: {
+            some: {
+              debut: { lte: maintenant },
+              OR: [{ fin: null }, { fin: { gt: maintenant } }],
+              lieu: { supprimeLe: null, ...(p.lieuIds ? { id: { in: p.lieuIds } } : { commercialId: p.commercialId }) },
+            },
+          },
+        }
+      : {};
     const bornes = await prisma.borne.findMany({
-      where: { statut: { not: "REFORMEE" }, supprimeLe: null },
+      where: { statut: { not: "REFORMEE" }, supprimeLe: null, ...dansSesLieux },
       select: {
         id: true,
         identifiant: true,
