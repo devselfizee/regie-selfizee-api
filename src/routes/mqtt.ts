@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
-import type { UtilisateurRequest } from "../middleware/utilisateur.js";
+import { perimetreLieux, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
 import { configMqtt, mqttActif } from "../mqtt/config.js";
 import { activerCompte, creerCompteAppareil, reinitialiserMotDePasse } from "../mqtt/comptes.js";
@@ -132,8 +132,26 @@ for (const [chemin, actif] of [["desactiver", false], ["reactiver", true]] as co
 mqttRouter.get(
   "/etats",
   voir,
-  asynchrone(async (_req, res) => {
-    const etats = await prisma.etatAppareil.findMany({ orderBy: { cle: "asc" } });
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    // Client ou commercial (Live monitoring) : seulement les appareils des bornes installées en ce moment dans ses lieux
+    const p = perimetreLieux(req.utilisateur);
+    const maintenant = new Date();
+    const etats = await prisma.etatAppareil.findMany({
+      where: p
+        ? {
+            borne: {
+              affectations: {
+                some: {
+                  debut: { lte: maintenant },
+                  OR: [{ fin: null }, { fin: { gt: maintenant } }],
+                  lieu: { supprimeLe: null, ...(p.lieuIds ? { id: { in: p.lieuIds } } : { commercialId: p.commercialId }) },
+                },
+              },
+            },
+          }
+        : {},
+      orderBy: { cle: "asc" },
+    });
     res.json({ actif: mqttActif(), etats: etats.map(ligneEtat) });
   })
 );
