@@ -56,8 +56,13 @@ export function casPhoto(s: StatutInvite): CasPhoto {
   return s.impressionLancee ? "lancee" : "inconnu";
 }
 
-/** La séance demande une personne sans que l'invité ait à le demander ; null sinon. */
-export const motifAutomatique = (s: StatutInvite): "geste_a_prevoir" | "a_verifier" | null => (s.suite === "rien" ? null : s.suite);
+/**
+ * La séance demande une personne sans que l'invité ait à le demander ; null sinon. Rien reçu de la borne : personne
+ * n'est dérangé tout seul (la vente arrive souvent quelques minutes après, et un identifiant de séance s'invente) ;
+ * l'invité peut toujours le demander.
+ */
+export const motifAutomatique = (s: StatutInvite): "geste_a_prevoir" | "a_verifier" | null =>
+  s.suite === "rien" || s.raison === "rien_recu" ? null : s.suite;
 
 export type Reponse =
   | { code: "paiement"; donnees: StatutInvite }

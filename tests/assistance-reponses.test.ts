@@ -57,6 +57,12 @@ describe("« Ma photo n'est pas sortie »", () => {
     }
   });
 
+  it("rien reçu de la borne : à vérifier pour l'invité, mais personne n'est dérangé tout seul", () => {
+    const s = statut({ verdict: "inconnu", raison: "rien_recu", montantDebiteCents: 0, suite: "a_verifier", impressionLancee: null, tirages: null });
+    expect(casPhoto(s)).toBe("a_verifier");
+    expect(motifAutomatique(s)).toBeNull();
+  });
+
   it("payé sans rien d'anormal : impression lancée, photo sans tirage, déroulé pas reçu, déjà remboursé", () => {
     expect(casPhoto(statut({}))).toBe("lancee");
     expect(casPhoto(statut({ tirages: 0, impressionLancee: false }))).toBe("sans_tirage");

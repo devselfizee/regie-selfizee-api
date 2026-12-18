@@ -15,6 +15,8 @@ export const MAX_MESSAGES = 40;
 const RECHERCHE_JOURS = 7;
 const RECHERCHE_MARGE_MIN = 20;
 const RECHERCHE_MAX = 6;
+/** Alertes « demande d'un invité » par borne et par heure : au-delà, la conversation est gardée sans nouvelle alerte */
+export const MAX_ALERTES_HEURE = 10;
 
 export class RefusAssistance extends Error {
   constructor(public code: "LIMITE") {
@@ -42,12 +44,19 @@ export interface VueConversation {
 const heureSeance = (f: FicheSeance) => f.seance.debut ?? f.paiement.paiements[0]?.le ?? null;
 const euros = (cents: number) => `${(cents / 100).toFixed(2).replace(".", ",")} €`;
 
+/** Le lieu de la séance ; tant que la borne n'a rien envoyé, celui de la conversation (où la borne était à l'ouverture). */
+async function enseigne(c: AssistanceConversation, f: FicheSeance): Promise<string | null> {
+  if (f.seance.lieu) return f.seance.lieu.enseigne;
+  if (!c.lieuId) return null;
+  return (await prisma.lieu.findUnique({ where: { id: c.lieuId }, select: { enseigne: true } }))?.enseigne ?? null;
+}
+
 async function vue(c: AssistanceConversation, f: FicheSeance): Promise<VueConversation> {
   const messages = await prisma.assistanceMessage.findMany({ where: { conversationId: c.id }, orderBy: { id: "asc" } });
   return {
     id: c.id,
     langue: c.langue,
-    seance: { code: f.seance.code, borne: f.seance.borne, lieu: f.seance.lieu?.enseigne ?? null, le: heureSeance(f) },
+    seance: { code: f.seance.code, borne: f.seance.borne, lieu: await enseigne(c, f), le: heureSeance(f) },
     statut: statutInvite(f),
     humainPrevenu: !!c.humainPrevenuLe,
     contactLaisse: !!c.contact,
@@ -81,8 +90,12 @@ async function prevenir(c: AssistanceConversation, f: FicheSeance, motif: Motif,
   const prefixe = `ASSISTANCE_INVITE:${c.seance}:`;
   const cle = `${prefixe}${motif === "demande" ? "demande" : "fiche"}`;
   let alerte = await prisma.alerte.findFirst({ where: { cleDedup: motif === "demande" ? cle : { startsWith: prefixe } } });
-  if (!alerte) {
-    const ou = `${f.seance.borne}${f.seance.lieu ? ` (${f.seance.lieu.enseigne})` : ""}`;
+  const recentes = alerte
+    ? 0
+    : await prisma.alerte.count({ where: { type: "ASSISTANCE_INVITE", borneId: c.borneId, detecteeLe: { gt: new Date(maintenant.getTime() - 3_600_000) } } });
+  if (!alerte && recentes < MAX_ALERTES_HEURE) {
+    const lieu = await enseigne(c, f);
+    const ou = `${f.seance.borne}${lieu ? ` (${lieu})` : ""}`;
     try {
       alerte = await prisma.alerte.create({
         data: {
@@ -113,13 +126,41 @@ async function prevenir(c: AssistanceConversation, f: FicheSeance, motif: Motif,
   });
 }
 
+/** Ce que la page dit d'une borne (autocollant) : son lieu du moment. null : borne inconnue. */
+export async function borneInvite(identifiant: string, maintenant = new Date()) {
+  const b = await prisma.borne.findFirst({
+    where: { identifiant, supprimeLe: null },
+    select: {
+      identifiant: true,
+      affectations: {
+        where: { debut: { lte: maintenant }, OR: [{ fin: null }, { fin: { gt: maintenant } }], lieu: { supprimeLe: null } },
+        take: 1,
+        select: { lieu: { select: { enseigne: true } } },
+      },
+    },
+  });
+  return b && { borne: b.identifiant, lieu: b.affectations[0]?.lieu.enseigne ?? null };
+}
+
 /** Ouvre une conversation sur une séance. null : séance d'une borne inconnue. */
 export async function ouvrir(seance: string, langue: string, maintenant = new Date()): Promise<VueConversation | null> {
   const f = await ficheSeance(seance, null, maintenant);
   if (!f) return null;
-  const borne = await prisma.borne.findFirst({ where: { identifiant: f.seance.borne, supprimeLe: null }, select: { id: true } });
+  const borne = await prisma.borne.findFirst({
+    where: { identifiant: f.seance.borne, supprimeLe: null },
+    select: {
+      id: true,
+      affectations: {
+        where: { debut: { lte: maintenant }, OR: [{ fin: null }, { fin: { gt: maintenant } }], lieu: { supprimeLe: null } },
+        take: 1,
+        select: { lieuId: true },
+      },
+    },
+  });
+  // Rien reçu de la borne pour cette séance : le lieu est celui où elle est installée en ce moment
+  const lieuId = f.seance.lieu?.id ?? borne?.affectations[0]?.lieuId ?? null;
   let c = await prisma.assistanceConversation.create({
-    data: { seance: f.seance.identifiant, borneId: borne?.id ?? null, lieuId: f.seance.lieu?.id ?? null, langue },
+    data: { seance: f.seance.identifiant, borneId: borne?.id ?? null, lieuId, langue },
   });
   const auto = motifAutomatique(statutInvite(f));
   if (auto) c = await prevenir(c, f, auto, maintenant);

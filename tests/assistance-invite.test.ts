@@ -4,7 +4,7 @@ import { creerApp } from "../src/app.js";
 import { prisma } from "../src/lib/prisma.js";
 import { genererCle } from "../src/lib/cleBorne.js";
 import { initialiserReferentiel } from "../src/referentiel/initial.js";
-import { MAX_MESSAGES, purgerAssistance } from "../src/assistance/conversations.js";
+import { MAX_ALERTES_HEURE, MAX_MESSAGES, purgerAssistance } from "../src/assistance/conversations.js";
 import { ecrireJeton } from "../src/assistance/jeton.js";
 import { viderBase } from "./aide.js";
 
@@ -184,13 +184,45 @@ describe("conversation d'un invité", () => {
     expect((await alertes()).map((x) => x.cleDedup)).toEqual([`ASSISTANCE_INVITE:${PAYEE}:fiche`, `ASSISTANCE_INVITE:${PAYEE}:demande`]);
   });
 
-  it("rien reçu de la borne pour cette séance : à vérifier, une personne est prévenue", async () => {
-    const c = await ouvrir(`S513-${JOUR}-QQQQQQ`);
+  it("QR code de la borne : la conversation s'ouvre avec l'identifiant de séance ; rien reçu encore : personne n'est dérangé tout seul", async () => {
+    // La vente n'est pas encore arrivée à la Régie
+    const c = (await page.post("/conversations", { seance: NON_DEBITEE, langue: "en" }).expect(201)).body;
     expect(c.statut).toMatchObject({ verdict: "inconnu", raison: "rien_recu", suite: "a_verifier" });
-    expect(c).toMatchObject({ humainPrevenu: true, seance: { lieu: null, le: null } });
+    expect(c).toMatchObject({ langue: "en", humainPrevenu: false, seance: { code: "K7PX2M", lieu: "Le Club", le: null } });
     const r = (await page.post(`/conversations/${c.id}/messages`, { bouton: "photo" }).expect(201)).body;
     expect(r.messages.at(-1).donnees.cas).toBe("a_verifier");
-    expect(await alertes()).toHaveLength(1);
+    expect(await alertes()).toEqual([]);
+
+    // Elle arrive : la même conversation répond, sans rouvrir
+    await seanceNonDebitee();
+    expect((await page.get(`/conversations/${c.id}`).expect(200)).body).toMatchObject({ statut: { verdict: "non_debite" }, seance: { lieu: "Le Club", le: a(0) } });
+
+    // S'il le demande, une personne est prévenue même sans rien de reçu ; le lieu est celui où la borne est installée
+    const vide = (await page.post("/conversations", { seance: `S513-${JOUR}-QQQQQQ` }).expect(201)).body;
+    await page.post(`/conversations/${vide.id}/messages`, { bouton: "humain" }).expect(201);
+    expect((await alertes()).map((x) => x.message)).toEqual([`S513 (Le Club) : un invité demande à parler à quelqu'un (séance S513-${JOUR}-QQQQQQ, rien reçu de la borne pour cette séance)`]);
+
+    // Refus : identifiant illisible, trop ancien, borne inconnue, jeton et séance ensemble
+    await page.post("/conversations", { seance: "n-importe-quoi" }).expect(404);
+    await page.post("/conversations", { seance: "S513-20260101-K7PX2M" }).expect(404);
+    await page.post("/conversations", { seance: `S999-${JOUR}-K7PX2M` }).expect(404);
+    await page.post("/conversations", { seance: NON_DEBITEE, jeton: ecrireJeton(NON_DEBITEE) }).expect(400);
+    await page.post("/conversations", {}).expect(400);
+  });
+
+  it("identifiants de séance inventés : dix alertes par borne et par heure au plus, les conversations restent", async () => {
+    for (let i = 0; i < MAX_ALERTES_HEURE + 2; i++) {
+      const c = (await page.post("/conversations", { seance: `S513-${JOUR}-FAUX${String(i).padStart(2, "0")}` }).expect(201)).body;
+      expect((await page.post(`/conversations/${c.id}/messages`, { bouton: "humain" }).expect(201)).body.humainPrevenu).toBe(true);
+    }
+    expect(await alertes()).toHaveLength(MAX_ALERTES_HEURE);
+    expect(await prisma.assistanceConversation.count({ where: { humainMotif: "demande" } })).toBe(MAX_ALERTES_HEURE + 2);
+  });
+
+  it("GET /bornes/:borne : le lieu de la borne pour l'écran de l'autocollant", async () => {
+    expect((await page.get("/bornes/s513").expect(200)).body).toEqual({ borne: "S513", lieu: "Le Club" });
+    await page.get("/bornes/S999").expect(404);
+    await page.get("/bornes/x").expect(404);
   });
 
   it("refus : jeton faux, expiré ou d'une borne inconnue, conversation inconnue, bouton ou contact invalides, trop de messages", async () => {
