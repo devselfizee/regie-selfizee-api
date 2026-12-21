@@ -6,6 +6,7 @@ import { genererCle } from "../src/lib/cleBorne.js";
 import { initialiserReferentiel } from "../src/referentiel/initial.js";
 import { MAX_ALERTES_HEURE, MAX_MESSAGES, purgerAssistance } from "../src/assistance/conversations.js";
 import { ecrireJeton } from "../src/assistance/jeton.js";
+import { remplacerRedacteur, type QuestionLibre, type ReponseLibre } from "../src/assistance/modele.js";
 import { viderBase } from "./aide.js";
 
 // Assistance aux invités, étape 3 : la page d'assistance cherche une séance, ouvre une conversation, l'invité touche
@@ -15,6 +16,8 @@ const api = request(app);
 const SECRET = "secret-de-la-page-d-assistance";
 afterAll(async () => {
   delete process.env.ASSISTANCE_API_SECRET;
+  delete process.env.ASSISTANCE_MODELE_MAX_JOUR;
+  remplacerRedacteur(null);
   await prisma.$disconnect();
 });
 
@@ -30,6 +33,8 @@ let lieuId: number;
 
 beforeEach(async () => {
   process.env.ASSISTANCE_API_SECRET = SECRET;
+  delete process.env.ASSISTANCE_MODELE_MAX_JOUR;
+  remplacerRedacteur(null);
   await prisma.assistanceConversation.deleteMany();
   await prisma.evenementAppareil.deleteMany();
   await prisma.etatAppareil.deleteMany();
@@ -272,5 +277,119 @@ describe("GET /api/assistance/conversations", () => {
     expect((await en("alice@test.fr", "app.access,lieux.view_own,paiements.view").expect(200)).body).toHaveLength(1);
     expect((await en("bob@test.fr", "app.access,lieux.view_own,paiements.view").expect(200)).body).toEqual([]);
     await en("alice@test.fr", "app.access,lieux.view_own,ventes.view").expect(403);
+  });
+});
+
+describe("/assistance/v1 — texte libre (modèle de langage)", () => {
+  /** Un rédacteur à la place du fournisseur : il note ce qu'il reçoit et répond ce qu'on lui dit */
+  function redacteur(reponses: (ReponseLibre | null | Error)[]) {
+    const recues: QuestionLibre[] = [];
+    remplacerRedacteur(async (q) => {
+      recues.push(q);
+      const r = reponses[recues.length - 1] ?? null;
+      if (r instanceof Error) throw r;
+      return r;
+    });
+    return recues;
+  }
+  const libres = (c: { messages: { auteur: string; code: string; texte: string | null; donnees: unknown }[] }) =>
+    c.messages.filter((m) => m.code?.startsWith("libre")).map((m) => [m.auteur, m.code, m.texte, m.donnees]);
+
+  it("éteint par défaut : la page ne le propose pas et une question écrite est refusée, les boutons marchent", async () => {
+    await seanceNonDebitee();
+    const c = await ouvrir(NON_DEBITEE);
+    expect(c.texteLibre).toBe(false);
+    expect((await page.post(`/conversations/${c.id}/messages`, { texte: "ai-je payé ?" }).expect(400)).body.error).toBe("TEXTE_LIBRE_DESACTIVE");
+    await page.post(`/conversations/${c.id}/messages`, { bouton: "debit" }).expect(201);
+  });
+
+  it("allumé : le modèle reçoit le constat de la fiche, sa réponse est gardée ; la question suivante porte l'historique", async () => {
+    await seanceNonDebitee();
+    const recues = redacteur([
+      { texte: "Tu n'as pas été débité.", prevenirEquipe: false },
+      { texte: "Oui, dès que la borne est repartie.", prevenirEquipe: false },
+    ]);
+    const c = await ouvrir(NON_DEBITEE, "en");
+    expect(c.texteLibre).toBe(true);
+
+    let r = (await page.post(`/conversations/${c.id}/messages`, { texte: "  j'ai payé ou pas ? mon mail : jean@exemple.fr  " }).expect(201)).body;
+    expect(libres(r)).toEqual([
+      // La Régie garde le message tel quel ; le modèle, lui, ne voit pas les coordonnées
+      ["invite", "libre", "j'ai payé ou pas ? mon mail : jean@exemple.fr", null],
+      ["assistant", "libre", "Tu n'as pas été débité.", { equipePrevenue: false }],
+    ]);
+    expect(recues[0]).toMatchObject({
+      langue: "en",
+      lieu: "Le Club",
+      constat: "Vous n'avez pas été débité : votre carte a été acceptée, mais le paiement n'a pas été enregistré. L'impression a été lancée.",
+      photo: "non_debite",
+      suite: "rien",
+      equipePrevenue: false,
+      contactLaisse: false,
+      historique: [],
+      question: "j'ai payé ou pas ? mon mail : [coordonnées masquées]",
+    });
+    expect(recues[0].seanceLe?.toISOString()).toBe(a(0));
+    // Rien qui identifie la séance ou l'invité ne part
+    expect(JSON.stringify(recues[0])).not.toMatch(/K7PX2M|S513|1234|jean@/);
+    expect(r.humainPrevenu).toBe(false);
+    expect(await alertes()).toEqual([]);
+
+    r = (await page.post(`/conversations/${c.id}/messages`, { texte: "je peux en refaire une ?" }).expect(201)).body;
+    expect(recues[1].historique).toEqual([
+      { auteur: "invite", texte: "j'ai payé ou pas ? mon mail : [coordonnées masquées]" },
+      { auteur: "assistant", texte: "Tu n'as pas été débité." },
+    ]);
+    expect(libres(r)).toHaveLength(4);
+    // Les boutons restent sans modèle
+    await page.post(`/conversations/${c.id}/messages`, { bouton: "photo" }).expect(201);
+    expect(recues).toHaveLength(2);
+  });
+
+  it("le modèle demande une personne : l'alerte de la Régie part comme avec le bouton, une seule par séance", async () => {
+    await seanceNonDebitee();
+    redacteur([
+      { texte: "Je préviens l'équipe.", prevenirEquipe: true },
+      { texte: "L'équipe est déjà prévenue.", prevenirEquipe: true },
+    ]);
+    const c = await ouvrir(NON_DEBITEE);
+    const r = (await page.post(`/conversations/${c.id}/messages`, { texte: "je veux parler à quelqu'un" }).expect(201)).body;
+    expect(r.humainPrevenu).toBe(true);
+    expect(r.messages.at(-1)).toMatchObject({ code: "libre", donnees: { equipePrevenue: true } });
+    await page.post(`/conversations/${c.id}/messages`, { texte: "allo ??" }).expect(201);
+    const liste = await alertes();
+    expect(liste.map((x) => x.cleDedup)).toEqual([`ASSISTANCE_INVITE:${NON_DEBITEE}:demande`]);
+    // Ni la question de l'invité ni la réponse du modèle dans l'alerte
+    expect(liste[0].message).toBe(`S513 (Le Club) : un invité demande à parler à quelqu'un (séance ${NON_DEBITEE}, non débité)`);
+  });
+
+  it("pas de réponse du modèle (panne, demande déclinée) ou plafond du jour atteint : la page renvoie aux boutons", async () => {
+    await seanceNonDebitee();
+    const recues = redacteur([null, new Error("panne"), { texte: "Tu n'as pas été débité.", prevenirEquipe: false }]);
+    const c = await ouvrir(NON_DEBITEE);
+    for (const texte of ["une", "deux"]) {
+      const r = (await page.post(`/conversations/${c.id}/messages`, { texte }).expect(201)).body;
+      expect(r.messages.at(-1)).toMatchObject({ auteur: "assistant", code: "libre_indisponible", texte: null });
+    }
+    await page.post(`/conversations/${c.id}/messages`, { texte: "trois" }).expect(201);
+    expect(recues).toHaveLength(3);
+
+    // Une réponse du jour déjà donnée, plafond à 1 : le modèle n'est plus appelé
+    process.env.ASSISTANCE_MODELE_MAX_JOUR = "1";
+    const r = (await page.post(`/conversations/${c.id}/messages`, { texte: "quatre" }).expect(201)).body;
+    expect(r.messages.at(-1).code).toBe("libre_indisponible");
+    expect(recues).toHaveLength(3);
+  });
+
+  it("refus : texte vide ou trop long, contact sans bouton ; la limite de messages vaut aussi pour le texte libre", async () => {
+    await seanceNonDebitee();
+    redacteur([]);
+    const c = await ouvrir(NON_DEBITEE);
+    await page.post(`/conversations/${c.id}/messages`, { texte: "   " }).expect(400);
+    await page.post(`/conversations/${c.id}/messages`, { texte: "x".repeat(501) }).expect(400);
+    await page.post(`/conversations/${c.id}/messages`, { texte: "rappelez-moi", contact: "invite@exemple.fr" }).expect(400);
+    await page.post(`/conversations/${c.id}/messages`, {}).expect(400);
+    await prisma.assistanceMessage.createMany({ data: Array.from({ length: MAX_MESSAGES }, () => ({ conversationId: c.id, auteur: "invite", code: "debit" })) });
+    expect((await page.post(`/conversations/${c.id}/messages`, { texte: "encore" }).expect(429)).body.error).toBe("LIMITE");
   });
 });

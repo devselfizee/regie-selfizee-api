@@ -2,8 +2,9 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { asynchrone, HttpError } from "../lib/http.js";
-import { borneInvite, lire, ouvrir, rechercher, repondre, RefusAssistance } from "../assistance/conversations.js";
+import { borneInvite, demander, lire, ouvrir, rechercher, repondre, RefusAssistance } from "../assistance/conversations.js";
 import { lireJeton } from "../assistance/jeton.js";
+import { texteLibreActif } from "../assistance/modele.js";
 import { BOUTONS } from "../assistance/reponses.js";
 import { analyserIdentifiantSeance } from "../assistance/verdict.js";
 
@@ -108,24 +109,30 @@ assistanceInviteRouter.get(
   })
 );
 
-const messageSchema = z.object({
-  bouton: z.enum(BOUTONS),
-  // « Parler à quelqu'un » : de quoi être recontacté (e-mail ou téléphone) et un mot, tous deux facultatifs
-  contact: z
-    .string()
-    .trim()
-    .max(200)
-    .refine((v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) || /^(\+|00)?\d[\d\s.\-()]{6,22}$/.test(v), "E-mail ou numéro de téléphone attendu")
-    .optional(),
-  texte: z.string().trim().min(1).max(500).optional(),
-});
+// Un bouton, ou une question écrite par l'invité (texte seul) quand le texte libre est allumé
+const messageSchema = z
+  .object({
+    bouton: z.enum(BOUTONS).optional(),
+    // « Parler à quelqu'un » : de quoi être recontacté (e-mail ou téléphone) et un mot, tous deux facultatifs
+    contact: z
+      .string()
+      .trim()
+      .max(200)
+      .refine((v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) || /^(\+|00)?\d[\d\s.\-()]{6,22}$/.test(v), "E-mail ou numéro de téléphone attendu")
+      .optional(),
+    texte: z.string().trim().min(1).max(500).optional(),
+  })
+  .refine((v) => !!v.bouton || (!!v.texte && !v.contact), "bouton ou texte attendu");
 
-// POST /assistance/v1/conversations/:id/messages { bouton, contact?, texte? } — un bouton de l'invité et sa réponse
+// POST /assistance/v1/conversations/:id/messages — un bouton de l'invité { bouton, contact?, texte? } ou sa question
+// en texte libre { texte }, et la réponse
 assistanceInviteRouter.post(
   "/conversations/:id/messages",
   asynchrone(async (req, res) => {
     const id = idConversation(req);
-    const v = await repondre(id, messageSchema.parse(req.body)).catch((e) => {
+    const { bouton, ...reste } = messageSchema.parse(req.body);
+    if (!bouton && !texteLibreActif()) throw new HttpError(400, "TEXTE_LIBRE_DESACTIVE");
+    const v = await (bouton ? repondre(id, { bouton, ...reste }) : demander(id, reste.texte!)).catch((e) => {
       if (e instanceof RefusAssistance) throw new HttpError(429, e.code);
       throw e;
     });

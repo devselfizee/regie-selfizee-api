@@ -3,7 +3,8 @@ import { prisma } from "../lib/prisma.js";
 import { notifierAlertes } from "../alertes/notifications.js";
 import { ficheSeance, seancesVers, type FicheSeance, type PerimetreSeances } from "./ficheSeance.js";
 import { ecrireJeton } from "./jeton.js";
-import { motifAutomatique, reponse, statutInvite, type Bouton, type StatutInvite } from "./reponses.js";
+import { rediger, texteLibreActif } from "./modele.js";
+import { casPhoto, motifAutomatique, reponse, statutInvite, type Bouton, type StatutInvite } from "./reponses.js";
 
 // Conversations de la page d'assistance (étape 3, 17/12/2026) : l'invité touche un bouton, le serveur relit la fiche
 // de sa séance et répond. Une personne est prévenue par une alerte de la Régie quand l'invité le demande, ou toute
@@ -17,6 +18,13 @@ const RECHERCHE_MARGE_MIN = 20;
 const RECHERCHE_MAX = 6;
 /** Alertes « demande d'un invité » par borne et par heure : au-delà, la conversation est gardée sans nouvelle alerte */
 export const MAX_ALERTES_HEURE = 10;
+/** Échanges en texte libre repassés au modèle à chaque question */
+const HISTORIQUE_LIBRE = 12;
+/** Questions en texte libre par jour, toutes bornes confondues : un plafond de dépense (ASSISTANCE_MODELE_MAX_JOUR) */
+const maxQuestionsJour = () => {
+  const n = Number(process.env.ASSISTANCE_MODELE_MAX_JOUR);
+  return Number.isInteger(n) && n >= 0 ? n : 500;
+};
 
 export class RefusAssistance extends Error {
   constructor(public code: "LIMITE") {
@@ -38,6 +46,8 @@ export interface VueConversation {
   statut: StatutInvite;
   humainPrevenu: boolean;
   contactLaisse: boolean;
+  /** La page propose à l'invité d'écrire sa question (modèle de langage allumé, src/assistance/modele.ts) */
+  texteLibre: boolean;
   messages: { id: number; auteur: string; code: string | null; donnees: unknown; texte: string | null; le: Date }[];
 }
 
@@ -60,6 +70,7 @@ async function vue(c: AssistanceConversation, f: FicheSeance): Promise<VueConver
     statut: statutInvite(f),
     humainPrevenu: !!c.humainPrevenuLe,
     contactLaisse: !!c.contact,
+    texteLibre: texteLibreActif(),
     messages: messages.map((m) => ({ id: m.id, auteur: m.auteur, code: m.code, donnees: m.donnees, texte: m.texte, le: m.createdAt })),
   };
 }
@@ -199,6 +210,60 @@ export async function repondre(
   }
   const r = reponse(m.bouton, statut, !!c.contact);
   await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "assistant", code: r.code, donnees: r.donnees as unknown as Prisma.InputJsonValue } });
+  return vue(c, f);
+}
+
+/**
+ * L'invité écrit sa question : un modèle la lit avec le constat de la fiche et rédige la réponse (src/assistance/modele.ts).
+ * Le modèle ne décide ni du débit ni d'un geste ; il peut seulement demander qu'une personne soit prévenue, comme le
+ * bouton « Parler à quelqu'un ». Sans réponse du modèle (panne, plafond du jour), la page renvoie aux boutons.
+ * null : conversation inconnue ou purgée.
+ */
+export async function demander(id: string, question: string, maintenant = new Date()): Promise<VueConversation | null> {
+  let c = await lisible(id);
+  const f = c && (await ficheSeance(c.seance, null, maintenant));
+  if (!c || !f) return null;
+  if ((await prisma.assistanceMessage.count({ where: { conversationId: id, auteur: "invite" } })) >= MAX_MESSAGES) throw new RefusAssistance("LIMITE");
+
+  const avant = await prisma.assistanceMessage.findMany({
+    where: { conversationId: id, code: "libre", texte: { not: null } },
+    orderBy: { id: "desc" },
+    take: HISTORIQUE_LIBRE,
+    select: { auteur: true, texte: true },
+  });
+  await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "invite", code: "libre", texte: question } });
+
+  // La fiche a pu changer depuis l'ouverture (vente arrivée entre-temps)
+  const statut = statutInvite(f);
+  const auto = motifAutomatique(statut);
+  if (auto && !c.humainPrevenuLe) c = await prevenir(c, f, auto, maintenant);
+
+  const duJour = await prisma.assistanceMessage.count({ where: { auteur: "assistant", code: "libre", createdAt: { gt: new Date(maintenant.getTime() - 86_400_000) } } });
+  const r =
+    duJour >= maxQuestionsJour()
+      ? null
+      : await rediger({
+          langue: c.langue,
+          lieu: await enseigne(c, f),
+          seanceLe: heureSeance(f),
+          maintenant,
+          constat: f.resume,
+          photo: casPhoto(statut),
+          suite: statut.suite,
+          equipePrevenue: !!c.humainPrevenuLe,
+          contactLaisse: !!c.contact,
+          borneMaintenant: { enLigne: f.borne.maintenant.enLigne, imprimanteOk: f.borne.maintenant.imprimanteOk },
+          historique: avant.reverse().map((m) => ({ auteur: m.auteur === "invite" ? ("invite" as const) : ("assistant" as const), texte: m.texte! })),
+          question,
+        });
+  if (!r) {
+    await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "assistant", code: "libre_indisponible" } });
+    return vue(c, f);
+  }
+  if (r.prevenirEquipe) c = await prevenir(c, f, "demande", maintenant);
+  await prisma.assistanceMessage.create({
+    data: { conversationId: id, auteur: "assistant", code: "libre", texte: r.texte, donnees: { equipePrevenue: r.prevenirEquipe } },
+  });
   return vue(c, f);
 }
 
