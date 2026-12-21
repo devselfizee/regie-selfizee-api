@@ -26,6 +26,8 @@ vi.mock("../src/lib/prisma.js", () => ({
       update: async () => ({}),
     },
     cadreEvenement: {
+      findFirst: async ({ where }: { where: { gabarit: string; dessin: string; image?: string } }) =>
+        [...base.cadres.values()].find((c) => c.dessin === where.dessin && c.gabarit === where.gabarit && (where.image === undefined || c.image === where.image)) ?? null,
       findUnique: async ({ where }: { where: { configEvenementId_compositionId: { compositionId: string } } }) =>
         base.cadres.get(where.configEvenementId_compositionId.compositionId) ?? null,
       upsert: async ({ where, create, update }: { where: { configEvenementId_compositionId: { compositionId: string } }; create: Record<string, unknown>; update: Record<string, unknown> }) => {
@@ -43,7 +45,7 @@ const api = request(creerApp());
 
 const original = {
   id: 1, configEvenementId: 70, lieuId: 7, compositionId: "pola", gabarit: "pola", nom: "La Ruche — pola", formatId: "polaroid", gabaritStudioId: "pol-1",
-  nbPoses: 1, canvas: '{"objects":[]}', image: "data:image/png;base64,iVBORw0KGgo=", vignette: "data:image/jpeg;base64,/9j/", createdAt: new Date(), updatedAt: new Date(),
+  nbPoses: 1, canvas: '{"objects":[]}', image: "data:image/png;base64,iVBORw0KGgo=", vignette: "data:image/jpeg;base64,/9j/", dessin: "0f3a9c1e5b7d4a6f8e2c1b0d9a8f7e6d", createdAt: new Date(), updatedAt: new Date(),
 };
 
 beforeEach(() => {
@@ -65,5 +67,47 @@ describe("dupliquer un cadre", () => {
     await api.post("/api/lieux/7/evenement/cadres/pola/dupliquer").send({ vers: "pola-zz99" }).expect(404);
     await api.post("/api/lieux/7/evenement/cadres/pola-ab12/dupliquer").send({ vers: "pola" }).expect(404);
     await api.post("/api/lieux/7/evenement/cadres/pola/dupliquer").send({ vers: "pola" }).expect(400);
+  });
+});
+
+// Le dessin d'un cadre : ce qui permet à la liste « Cadres du lieu » de n'en montrer qu'un quand il a été copié
+describe("dessin d'un cadre", () => {
+  const saisie = { nom: "La Ruche — pola", formatId: "polaroid", gabaritStudioId: "pol-1", nbPoses: 1, canvas: '{"objects":[]}', image: original.image };
+  const AUTRE_RENDU = "data:image/png;base64,iVBORw0KGgoAAAAN";
+  const enregistrer = async (composition: string, annonce: { dessin?: string; inchange?: boolean; image?: string } = {}) => {
+    await api.put(`/api/lieux/7/evenement/cadres/${composition}`).send({ ...saisie, ...annonce }).expect(200);
+    const cadre = base.cadres.get(composition)!;
+    // Ce que le studio annonce ne s'écrit pas tel quel en base
+    expect(cadre).not.toHaveProperty("inchange");
+    return cadre.dessin as string;
+  };
+
+  it("« Dupliquer » de la fiche : la copie garde le dessin de l'original", async () => {
+    await api.post("/api/lieux/7/evenement/cadres/pola/dupliquer").send({ vers: "pola-ab12" }).expect(201);
+    expect(base.cadres.get("pola-ab12")!.dessin).toBe(original.dessin);
+  });
+
+  it("cadre du lieu repris sans retouche : garde le dessin, que le studio le dise ou que le rendu soit identique", async () => {
+    expect(await enregistrer("pola-ab12", { dessin: original.dessin, inchange: true, image: AUTRE_RENDU })).toBe(original.dessin);
+    base.cadres.delete("pola-ab12");
+    expect(await enregistrer("pola-ab12", { dessin: original.dessin, inchange: false })).toBe(original.dessin);
+  });
+
+  it("cadre retouché : dessin nouveau, y compris sur le cadre d'origine", async () => {
+    const copie = await enregistrer("pola-ab12", { dessin: original.dessin, inchange: false, image: AUTRE_RENDU });
+    expect(copie).toMatch(/^[a-f0-9-]{36}$/);
+    expect(copie).not.toBe(original.dessin);
+    expect(await enregistrer("pola", { dessin: original.dessin, image: AUTRE_RENDU })).not.toBe(original.dessin);
+    // Rien d'annoncé (modèle vierge, catalogue) : dessin nouveau aussi
+    expect(await enregistrer("pola-ab12")).not.toBe(original.dessin);
+  });
+
+  it("dessin annoncé mais inconnu pour ce lieu et ce gabarit : dessin nouveau", async () => {
+    const inconnu = "ffffffffffffffffffffffffffffffff";
+    expect(await enregistrer("pola-ab12", { dessin: inconnu, inchange: true })).not.toBe(inconnu);
+    // Le dessin d'un pola ne vaut pas pour une planche
+    const planche = { ...saisie, formatId: "polaroid-multishoot", gabaritStudioId: "polm-4", nbPoses: 4, dessin: original.dessin, inchange: true };
+    await api.put("/api/lieux/7/evenement/cadres/planche").send(planche).expect(200);
+    expect(base.cadres.get("planche")!.dessin).not.toBe(original.dessin);
   });
 });
