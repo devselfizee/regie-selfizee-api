@@ -5,6 +5,7 @@ import { z } from "zod";
 import { asynchrone, HttpError } from "../lib/http.js";
 import { cheminAbsolu, ecrireBuffer, existe } from "../lib/stockage.js";
 import { requirePerm } from "../middleware/permissions.js";
+import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 
 // Images du studio de cadres (importées, générées par l'IA, fonds…) : comme le backend de l'éditeur de
 // selfizee-booth-ui (POST /api/uploads/image), elles sont enregistrées en fichiers au lieu de rester en base64 dans le
@@ -17,6 +18,17 @@ import { requirePerm } from "../middleware/permissions.js";
 export const imagesStudioRouter = Router();
 /** Monté sous /studio/v1/images (public) */
 export const imagesStudioPublicRouter = Router();
+/** Monté sous /api/studio/ia (connexion) */
+export const iaStudioRouter = Router();
+
+// GET /api/studio/ia/acces → { email } : le droit d'utiliser l'IA du studio (génération d'images, détourage). Les routes
+// /editor-api du front (serveur Next), qui appellent ces services payants, y renvoient le jeton du studio avant de
+// travailler : 401 sans jeton valable, 403 sans le droit. Jusqu'au 21/12/2026 elles lisaient le rôle « ADMIN » de
+// /utilisateurs/moi, une colonne qui n'autorise plus rien et n'est plus mise à jour depuis les droits Konitys (09/11) :
+// l'IA était refusée à tous ceux qui n'étaient pas ADMIN avant cette date, quels que soient leurs droits.
+iaStudioRouter.get("/acces", requirePerm("studio.ia"), (req, res) => {
+  res.json({ email: (req as UtilisateurRequest).utilisateur?.email ?? null });
+});
 
 const FORMATS: Record<string, string> = { jpeg: "jpg", png: "png", webp: "webp", gif: "gif" };
 const DATA_URL = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i;

@@ -43,7 +43,7 @@ import { webhookStripeRouter } from "./routes/webhookStripe.js";
 import { webhookMailjetRouter } from "./routes/webhookMailjet.js";
 import { rgpdRouter } from "./routes/rgpd.js";
 import { modelesMailRouter } from "./routes/modelesMail.js";
-import { imagesStudioPublicRouter, imagesStudioRouter } from "./routes/imagesStudio.js";
+import { iaStudioRouter, imagesStudioPublicRouter, imagesStudioRouter } from "./routes/imagesStudio.js";
 import { telechargementsEvenementsRouter } from "./routes/telechargementsEvenements.js";
 import { historiqueRouter } from "./routes/historique.js";
 import { apporteursRouter } from "./routes/apporteurs.js";
@@ -234,6 +234,7 @@ export function creerApp() {
   app.use("/api/alertes", alertesRouter);
   app.use("/api/modeles-mail", modelesMailRouter);
   app.use("/api/studio/images", imagesStudioRouter);
+  app.use("/api/studio/ia", iaStudioRouter);
   app.use("/api/telechargements-evenements", requirePerm("bornes.view"), telechargementsEvenementsRouter);
   app.use("/api/historique", historiqueRouter);
   // Apporteurs d'affaires : leur point mensuel (apporteurs.view_own), leur gestion (apporteurs.manage)
