@@ -21,12 +21,14 @@ export const imagesStudioPublicRouter = Router();
 /** Monté sous /api/studio/ia (connexion) */
 export const iaStudioRouter = Router();
 
-// GET /api/studio/ia/acces → { email } : le droit d'utiliser l'IA du studio (génération d'images, détourage). Les routes
+// GET /api/studio/ia/acces → { email } : le droit d'utiliser l'IA du studio (génération d'images, détourage), le même
+// que celui de modifier les cadres (décision du 21/12/2026 : tous ceux qui dessinent un cadre ont l'IA, comptes
+// clients compris ; le droit à part `studio.ia`, posé le matin même, n'est plus contrôlé). Les routes
 // /editor-api du front (serveur Next), qui appellent ces services payants, y renvoient le jeton du studio avant de
 // travailler : 401 sans jeton valable, 403 sans le droit. Jusqu'au 21/12/2026 elles lisaient le rôle « ADMIN » de
 // /utilisateurs/moi, une colonne qui n'autorise plus rien et n'est plus mise à jour depuis les droits Konitys (09/11) :
 // l'IA était refusée à tous ceux qui n'étaient pas ADMIN avant cette date, quels que soient leurs droits.
-iaStudioRouter.get("/acces", requirePerm("studio.ia"), (req, res) => {
+iaStudioRouter.get("/acces", requirePerm("evenements.edit"), (req, res) => {
   res.json({ email: (req as UtilisateurRequest).utilisateur?.email ?? null });
 });
 

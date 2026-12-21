@@ -41,18 +41,19 @@ describe("images du studio", () => {
     expect(Buffer.compare(f.body as Buffer, png)).toBe(0);
   });
 
-  // Droit studio.ia (21/12/2026) : les routes /editor-api du front le vérifient ici avant d'appeler l'IA
-  it("accès à l'IA du studio : le droit studio.ia, jamais pour un compte client", async () => {
+  // Les routes /editor-api du front vérifient ici le droit avant d'appeler l'IA (21/12/2026)
+  it("accès à l'IA du studio : tous ceux qui peuvent modifier les cadres, comptes clients compris", async () => {
     const acces = (droits?: string) => {
       const r = request(app).get("/api/studio/ia/acces");
       return droits === undefined ? r : r.set("X-Dev-Droits", droits);
     };
     expect((await acces().expect(200)).body).toEqual({ email: "dev@local" });
-    await acces("app.access,evenements.edit,studio.ia").expect(200);
-    // Modifier les cadres ne suffit pas : l'IA est un droit à part
-    await acces("app.access,evenements.view,evenements.edit").expect(403);
-    // Compte client de la Régie : refusé même si le droit est coché par erreur dans son profil
-    expect(DROITS_COMPTES_REGIE.has("studio.ia")).toBe(false);
+    await acces("app.access,evenements.view,evenements.edit").expect(200);
+    // Voir les événements ne suffit pas, et l'ancien droit à part n'ouvre plus rien seul
+    await acces("app.access,evenements.view").expect(403);
+    await acces("app.access,evenements.view,studio.ia").expect(403);
+    // Un compte client de la Régie peut avoir ce droit : il a donc l'IA dès qu'il peut modifier ses cadres
+    expect(DROITS_COMPTES_REGIE.has("evenements.edit")).toBe(true);
   });
 
   it("refuse ce qui n'est pas une image (le format est lu dans le fichier), et les noms inconnus", async () => {
