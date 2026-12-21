@@ -110,6 +110,11 @@ const GROUPES: Groupe[] = [
         description: "Prix des tirages, paliers, version numérique, envoi postal. Sans ce droit, un événement garde les tarifs qu'il avait (ceux du lieu à la création).",
       },
       { key: "illustrations.edit", label: "Gérer la bibliothèque des séries d'illustrations" },
+      {
+        key: "studio.ia",
+        label: "Utiliser l'IA du studio de cadres",
+        description: "Génération d'images et détourage du fond : services payants. Pour Selfizee seulement, jamais pour un compte client.",
+      },
     ],
   },
   {
@@ -192,7 +197,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 12, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 13, groups: GROUPES };
 }
 
 /**

@@ -82,6 +82,7 @@ Les anciens rôles de la Régie (ADMIN, TECHNICIEN, COMMERCIAL, PARTENAIRE) corr
 | `evenements.edit` | Créer, modifier, publier | ✓ |  |  |
 | `evenements.tarifs_edit` | Tarifs d'un événement | ✓ |  |  |
 | `illustrations.edit` | Bibliothèque d'illustrations | ✓ |  |  |
+| `studio.ia` | IA du studio de cadres (génération d'images, détourage) : payante, jamais pour un compte client | ✓ |  |  |
 | **Photos** | | | | |
 | `medias.view` | Photos et vidéos | ✓ |  | ✓ |
 | `medias.manage` | Relancer les téléchargements | ✓ |  |  |

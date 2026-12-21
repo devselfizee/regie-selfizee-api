@@ -4,6 +4,7 @@ import { join } from "node:path";
 import request from "supertest";
 import sharp from "sharp";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { DROITS_COMPTES_REGIE } from "../src/permissions/schema.js";
 
 // Images du studio enregistrées en fichiers (MEDIAS_DIR/studio/<sha256>.<ext>) au lieu de rester en base64 dans le dessin.
 
@@ -38,6 +39,20 @@ describe("images du studio", () => {
     expect(f.headers["cache-control"]).toContain("immutable");
     expect(f.headers["access-control-allow-origin"]).toBe("*");
     expect(Buffer.compare(f.body as Buffer, png)).toBe(0);
+  });
+
+  // Droit studio.ia (21/12/2026) : les routes /editor-api du front le vérifient ici avant d'appeler l'IA
+  it("accès à l'IA du studio : le droit studio.ia, jamais pour un compte client", async () => {
+    const acces = (droits?: string) => {
+      const r = request(app).get("/api/studio/ia/acces");
+      return droits === undefined ? r : r.set("X-Dev-Droits", droits);
+    };
+    expect((await acces().expect(200)).body).toEqual({ email: "dev@local" });
+    await acces("app.access,evenements.edit,studio.ia").expect(200);
+    // Modifier les cadres ne suffit pas : l'IA est un droit à part
+    await acces("app.access,evenements.view,evenements.edit").expect(403);
+    // Compte client de la Régie : refusé même si le droit est coché par erreur dans son profil
+    expect(DROITS_COMPTES_REGIE.has("studio.ia")).toBe(false);
   });
 
   it("refuse ce qui n'est pas une image (le format est lu dans le fichier), et les noms inconnus", async () => {
