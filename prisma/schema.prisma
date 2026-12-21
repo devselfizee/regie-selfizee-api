@@ -2411,6 +2411,8 @@ model AssistanceConversation {
   borneId         Int?      @map("borne_id")
   lieuId          Int?      @map("lieu_id")
   langue          String    @db.VarChar(5)
+  // qr : ouverte par le QR code de la séance ; liste : séance choisie par l'invité dans la liste de la borne (il a pu se tromper)
+  origine         String?   @db.VarChar(10)
   // E-mail ou téléphone laissé par l'invité pour être recontacté
   contact         String?   @db.VarChar(200)
   humainPrevenuLe DateTime? @map("humain_prevenu_le") @db.Timestamptz(3)

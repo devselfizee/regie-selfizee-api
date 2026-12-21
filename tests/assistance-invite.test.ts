@@ -102,7 +102,7 @@ describe("POST /assistance/v1/recherche", () => {
     const r = (await page.post("/recherche", { borne: "s513", vers: a(3) }).expect(200)).body;
     expect(r.seances).toHaveLength(2);
     expect(r.seances[0]).toMatchObject({ le: a(0), montantCents: 800 });
-    expect(Object.keys(r.seances[0]).sort()).toEqual(["jeton", "le", "montantCents"]);
+    expect(Object.keys(r.seances[0]).sort()).toEqual(["etat", "jeton", "le", "montantCents", "tirages"]);
     // Le jeton ouvre la conversation de cette séance
     const c = (await page.post("/conversations", { jeton: r.seances[0].jeton, langue: "es" }).expect(201)).body;
     expect(c).toMatchObject({ langue: "es", seance: { code: "K7PX2M", borne: "S513", lieu: "Le Club", le: a(0) }, statut: { verdict: "non_debite" } });
@@ -121,8 +121,11 @@ describe("POST /assistance/v1/recherche", () => {
     expect((await page.post("/recherche", { borne: "S513" }).expect(200)).body.seances).toEqual([]);
     const r = (await page.post("/recherche", { borne: "S513", dernieres: true }).expect(200)).body;
     expect(r.seances.map((s: { le: string }) => s.le)).toEqual([a(10), a(0)]);
-    expect(Object.keys(r.seances[0]).sort()).toEqual(["jeton", "le", "montantCents"]);
+    // De quoi reconnaître la sienne quand l'heure et le prix se ressemblent : ce que la séance est devenue
+    expect(r.seances.map((s: { etat: string }) => s.etat)).toEqual(["payee_non_sortie", "non_debite"]);
     const c = (await page.post("/conversations", { jeton: r.seances[1].jeton }).expect(201)).body;
+    // Séance choisie dans la liste : la conversation le retient
+    expect(c.origine).toBe("liste");
     expect(c).toMatchObject({ seance: { code: "K7PX2M" }, statut: { verdict: "non_debite" } });
     await page.post("/recherche", { borne: "S999", dernieres: true }).expect(404);
     await page.post("/recherche", { borne: "S513", dernieres: false }).expect(400);
@@ -177,7 +180,7 @@ describe("conversation d'un invité", () => {
     const [alerte, ...autres] = await alertes();
     expect(autres).toEqual([]);
     expect(alerte).toMatchObject({ niveau: "WARNING", statut: "NOUVELLE", lieuId });
-    expect(alerte.message).toBe(`S513 (Le Club) : un invité demande à parler à quelqu'un (séance ${NON_DEBITEE}, non débité)`);
+    expect(alerte.message).toBe(`S513 (Le Club) : un invité demande à parler à quelqu'un (séance ${NON_DEBITEE}, non débité). Séance choisie par l'invité dans une liste : vérifier que c'est bien la sienne.`);
     expect(JSON.stringify(alerte)).not.toContain("06 12");
 
     // Il insiste, puis rouvre la page : pas d'autre alerte
@@ -201,7 +204,7 @@ describe("conversation d'un invité", () => {
     expect(c.statut).toMatchObject({ verdict: "debite", montantDebiteCents: 800, imprimanteEnErreur: true, suite: "geste_a_prevoir" });
     expect(c.humainPrevenu).toBe(true);
     const [alerte] = await alertes();
-    expect(alerte.message).toBe(`S513 (Le Club) : un invité a payé 8,00 € et son tirage n'est sans doute pas sorti (séance ${PAYEE}, débité de 8,00 €)`);
+    expect(alerte.message).toBe(`S513 (Le Club) : un invité a payé 8,00 € et son tirage n'est sans doute pas sorti (séance ${PAYEE}, débité de 8,00 €). Séance choisie par l'invité dans une liste : vérifier que c'est bien la sienne.`);
 
     const r = (await page.post(`/conversations/${c.id}/messages`, { bouton: "photo" }).expect(201)).body;
     expect(r.messages.at(-1).donnees).toEqual({ cas: "payee_non_sortie", montantDebiteCents: 800 });
@@ -228,6 +231,8 @@ describe("conversation d'un invité", () => {
 
     // S'il le demande, une personne est prévenue même sans rien de reçu ; le lieu est celui où la borne est installée
     const vide = (await page.post("/conversations", { seance: `S513-${JOUR}-QQQQQQ` }).expect(201)).body;
+    // QR code de la séance : elle est sûre, l'alerte ne demande pas de la vérifier
+    expect(vide.origine).toBe("qr");
     await page.post(`/conversations/${vide.id}/messages`, { bouton: "humain", texte: "La borne ne répond plus" }).expect(201);
     expect((await alertes()).map((x) => x.message)).toEqual([`S513 (Le Club) : un invité demande à parler à quelqu'un (séance S513-${JOUR}-QQQQQQ, rien reçu de la borne pour cette séance)`]);
 
@@ -384,7 +389,7 @@ describe("/assistance/v1 — texte libre (modèle de langage)", () => {
     const liste = await alertes();
     expect(liste.map((x) => x.cleDedup)).toEqual([`ASSISTANCE_INVITE:${NON_DEBITEE}:demande`]);
     // Ni la question de l'invité ni la réponse du modèle dans l'alerte
-    expect(liste[0].message).toBe(`S513 (Le Club) : un invité demande à parler à quelqu'un (séance ${NON_DEBITEE}, non débité)`);
+    expect(liste[0].message).toBe(`S513 (Le Club) : un invité demande à parler à quelqu'un (séance ${NON_DEBITEE}, non débité). Séance choisie par l'invité dans une liste : vérifier que c'est bien la sienne.`);
   });
 
   it("pas de réponse du modèle (panne, demande déclinée) ou plafond du jour atteint : la page renvoie aux boutons", async () => {

@@ -90,7 +90,7 @@ assistanceInviteRouter.post(
       .refine((v) => !!v.jeton !== !!v.seance, "jeton ou seance attendu")
       .parse(req.body);
     const seance = d.jeton ? lireJeton(d.jeton) : seanceDuQr(d.seance!);
-    const v = seance ? await ouvrir(seance, d.langue) : null;
+    const v = seance ? await ouvrir(seance, d.langue, d.jeton ? "liste" : "qr") : null;
     if (!v) throw new HttpError(404, "INTROUVABLE");
     res.status(201).json(v);
   })

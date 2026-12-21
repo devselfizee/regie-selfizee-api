@@ -34,9 +34,14 @@ export class RefusAssistance extends Error {
   }
 }
 
+/** D'où vient la conversation : le QR code de la séance (elle est sûre), ou la liste des séances de la borne (l'invité a pu se tromper) */
+export type Origine = "qr" | "liste";
+
 export interface VueConversation {
   id: string;
   langue: string;
+  /** null : conversation d'avant le 21/12/2026 */
+  origine: Origine | null;
   seance: {
     /** Code de la séance, à donner à la personne qui reprend le dossier */
     code: string;
@@ -68,6 +73,7 @@ async function vue(c: AssistanceConversation, f: FicheSeance): Promise<VueConver
   return {
     id: c.id,
     langue: c.langue,
+    origine: c.origine === "qr" || c.origine === "liste" ? c.origine : null,
     seance: { code: f.seance.code, borne: f.seance.borne, lieu: await enseigne(c, f), le: heureSeance(f) },
     statut: statutInvite(f),
     humainPrevenu: !!c.humainPrevenuLe,
@@ -94,6 +100,8 @@ const ETATS: Record<FicheSeance["paiement"]["verdict"], (f: FicheSeance) => stri
   inconnu: () => "rien reçu de la borne pour cette séance",
 };
 
+const A_VERIFIER = ". Séance choisie par l'invité dans une liste : vérifier que c'est bien la sienne.";
+
 /**
  * Prévient une personne : une alerte de la Régie par séance et par raison (la demande de l'invité, ou la fiche), envoyée
  * par le circuit des alertes. Une alerte automatique n'est pas levée si la séance en a déjà une. Le contact de l'invité
@@ -118,8 +126,10 @@ async function prevenir(c: AssistanceConversation, f: FicheSeance, motif: Motif,
           borneId: c.borneId,
           detecteeLe: maintenant,
           cleDedup: cle,
-          message: `${ou} : ${PHRASES[motif](f)} (séance ${c.seance}, ${ETATS[f.paiement.verdict](f)})`,
-          valeurs: { conversationId: c.id, seance: c.seance, motif, verdict: f.paiement.verdict, suite: f.suite.code } as Prisma.InputJsonValue,
+          // Séance choisie dans la liste de la borne : plusieurs se ressemblent (même minute, même prix), l'invité a pu
+          // ouvrir celle d'un autre. L'équipe doit le savoir avant de faire un geste.
+          message: `${ou} : ${PHRASES[motif](f)} (séance ${c.seance}, ${ETATS[f.paiement.verdict](f)})${c.origine === "liste" ? A_VERIFIER : ""}`,
+          valeurs: { conversationId: c.id, seance: c.seance, motif, verdict: f.paiement.verdict, suite: f.suite.code, origine: c.origine } as Prisma.InputJsonValue,
         },
       });
       // L'envoi ne doit jamais faire échouer la réponse à l'invité
@@ -156,7 +166,7 @@ export async function borneInvite(identifiant: string, maintenant = new Date()) 
 }
 
 /** Ouvre une conversation sur une séance. null : séance d'une borne inconnue. */
-export async function ouvrir(seance: string, langue: string, maintenant = new Date()): Promise<VueConversation | null> {
+export async function ouvrir(seance: string, langue: string, origine: Origine, maintenant = new Date()): Promise<VueConversation | null> {
   const f = await ficheSeance(seance, null, maintenant);
   if (!f) return null;
   const borne = await prisma.borne.findFirst({
@@ -173,7 +183,7 @@ export async function ouvrir(seance: string, langue: string, maintenant = new Da
   // Rien reçu de la borne pour cette séance : le lieu est celui où elle est installée en ce moment
   const lieuId = f.seance.lieu?.id ?? borne?.affectations[0]?.lieuId ?? null;
   let c = await prisma.assistanceConversation.create({
-    data: { seance: f.seance.identifiant, borneId: borne?.id ?? null, lieuId, langue },
+    data: { seance: f.seance.identifiant, borneId: borne?.id ?? null, lieuId, langue, origine },
   });
   const auto = motifAutomatique(statutInvite(f));
   if (auto) c = await prevenir(c, f, auto, maintenant);
@@ -291,13 +301,22 @@ export async function rechercher(borne: string, vers: Date, carte: string | unde
   return { seances: r.seances.slice(0, RECHERCHE_MAX).map((f) => trouvee(f, maintenant)) };
 }
 
-/** Une séance de la liste : de quoi la reconnaître (heure, montant) et le jeton qui ouvre sa conversation */
-const trouvee = (f: FicheSeance, maintenant: Date) => ({
-  jeton: ecrireJeton(f.seance.identifiant, undefined, maintenant.getTime()),
-  le: heureSeance(f),
-  // Ce que l'invité a vu sur le terminal : le montant demandé, payé ou non
-  montantCents: f.paiement.paiements.find((p) => p.statut !== "REMBOURSEE")?.montantCents ?? null,
-});
+/**
+ * Une séance de la liste : de quoi la reconnaître et le jeton qui ouvre sa conversation. En soirée plusieurs séances se
+ * suivent à la minute et au même prix : l'heure et le montant ne suffisent pas, on dit aussi ce qu'elle est devenue
+ * (non débitée, impression lancée, tirage sans doute pas sorti…) et le nombre de tirages demandés.
+ */
+const trouvee = (f: FicheSeance, maintenant: Date) => {
+  const statut = statutInvite(f);
+  return {
+    jeton: ecrireJeton(f.seance.identifiant, undefined, maintenant.getTime()),
+    le: heureSeance(f),
+    // Ce que l'invité a vu sur le terminal : le montant demandé, payé ou non
+    montantCents: f.paiement.paiements.find((p) => p.statut !== "REMBOURSEE")?.montantCents ?? null,
+    etat: casPhoto(statut),
+    tirages: statut.tirages,
+  };
+};
 
 /**
  * Les dernières séances de la borne, la plus récente d'abord, chacune avec son jeton : ce que l'écran de l'autocollant
