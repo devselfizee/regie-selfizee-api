@@ -110,10 +110,12 @@ const GROUPES: Groupe[] = [
         description: "Prix des tirages, paliers, version numérique, envoi postal. Sans ce droit, un événement garde les tarifs qu'il avait (ceux du lieu à la création).",
       },
       { key: "illustrations.edit", label: "Gérer la bibliothèque des séries d'illustrations" },
+      // Plus contrôlée depuis le 21/12/2026 (décision : l'IA du studio va avec la modification des cadres,
+      // `evenements.edit`). La clé reste : on ne retire jamais une clé du schéma.
       {
         key: "studio.ia",
-        label: "Utiliser l'IA du studio de cadres",
-        description: "Génération d'images et détourage du fond : services payants. Pour Selfizee seulement, jamais pour un compte client.",
+        label: "IA du studio de cadres (plus utilisé)",
+        description: "Sans effet : l'IA du studio (génération d'images, détourage) est ouverte à tous ceux qui peuvent modifier les cadres.",
       },
     ],
   },
@@ -197,7 +199,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 13, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 14, groups: GROUPES };
 }
 
 /**
