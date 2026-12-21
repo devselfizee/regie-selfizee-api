@@ -263,10 +263,16 @@ export async function seancesVers(
     ...ventes.map((v) => ({ id: v.transactionIdModule, t: v.horodatage.getTime() })),
   ].sort((a, b) => Math.abs(a.t - vers.getTime()) - Math.abs(b.t - vers.getTime()));
 
+  const seances = await fichesDe(candidats, MAX_SEANCES, perimetre, maintenant);
+  return { seances, fraicheur: { derniereVente: borne.derniereVente, dernierSigneDeVie: borne.dernierHeartbeat } };
+}
+
+/** Les fiches des séances candidates, dans leur ordre, chacune une seule fois (parcours et ventes d'une même séance). */
+async function fichesDe(candidats: { id: string }[], max: number, perimetre: PerimetreSeances, maintenant: Date): Promise<FicheSeance[]> {
   const seances = new Map<string, FicheSeance>();
   const vus = new Set<string>();
   for (const c of candidats) {
-    if (seances.size >= MAX_SEANCES) break;
+    if (seances.size >= max) break;
     const s = analyserIdentifiantSeance(c.id);
     const cle = s ? `${s.jour}-${s.code}` : c.id;
     if (!s || vus.has(cle)) continue;
@@ -274,5 +280,38 @@ export async function seancesVers(
     const fiche = await ficheSeance(c.id, perimetre, maintenant);
     if (fiche && !seances.has(fiche.seance.identifiant)) seances.set(fiche.seance.identifiant, fiche);
   }
-  return { seances: [...seances.values()], fraicheur: { derniereVente: borne.derniereVente, dernierSigneDeVie: borne.dernierHeartbeat } };
+  return [...seances.values()];
+}
+
+/**
+ * Les dernières séances d'une borne, la plus récente d'abord : pour l'invité qui est encore devant la borne et n'a pas
+ * le code de sa séance (QR code fixe de la page d'assistance du logiciel). Il n'a rien à saisir, il touche la sienne.
+ * null : borne inconnue.
+ */
+export async function dernieresSeances(
+  borneIdentifiant: string,
+  options: { heures: number; max: number },
+  perimetre: PerimetreSeances,
+  maintenant = new Date()
+): Promise<FicheSeance[] | null> {
+  const borne = await prisma.borne.findFirst({ where: { identifiant: borneIdentifiant, supprimeLe: null }, select: { id: true } });
+  if (!borne) return null;
+  // Une borne dont l'horloge avance un peu date ses séances dans le futur : vingt minutes de marge
+  const [du, au] = [new Date(maintenant.getTime() - options.heures * 3_600_000), new Date(maintenant.getTime() + 20 * 60_000)];
+  const lieu = filtreLieu(perimetre);
+  const combien = options.max * 4;
+  const [parcours, ventes] = await Promise.all([
+    prisma.parcours.findMany({ where: { borneId: borne.id, debut: { gte: du, lte: au }, ...lieu }, orderBy: { debut: "desc" }, take: combien, select: { parcoursId: true, debut: true } }),
+    prisma.transaction.findMany({
+      where: { borneId: borne.id, horodatage: { gte: du, lte: au }, statut: { not: "REMBOURSEE" }, ...lieu },
+      orderBy: { horodatage: "desc" },
+      take: combien,
+      select: { transactionIdModule: true, horodatage: true },
+    }),
+  ]);
+  const candidats = [
+    ...parcours.map((p) => ({ id: p.parcoursId, t: p.debut.getTime() })),
+    ...ventes.map((v) => ({ id: v.transactionIdModule, t: v.horodatage.getTime() })),
+  ].sort((a, b) => b.t - a.t);
+  return fichesDe(candidats, options.max, perimetre, maintenant);
 }

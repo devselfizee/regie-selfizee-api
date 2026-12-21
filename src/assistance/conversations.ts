@@ -1,7 +1,7 @@
 import { Prisma, type AssistanceConversation } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { notifierAlertes } from "../alertes/notifications.js";
-import { ficheSeance, seancesVers, type FicheSeance, type PerimetreSeances } from "./ficheSeance.js";
+import { dernieresSeances, ficheSeance, seancesVers, type FicheSeance, type PerimetreSeances } from "./ficheSeance.js";
 import { ecrireJeton } from "./jeton.js";
 import { rediger, texteLibreActif } from "./modele.js";
 import { casPhoto, extraireContact, motifAutomatique, reponse, statutInvite, type Bouton, type StatutInvite } from "./reponses.js";
@@ -16,6 +16,8 @@ export const MAX_MESSAGES = 40;
 const RECHERCHE_JOURS = 7;
 const RECHERCHE_MARGE_MIN = 20;
 const RECHERCHE_MAX = 6;
+/** « Les dernières séances de la borne » : celles des douze dernières heures (une soirée) */
+const DERNIERES_HEURES = 12;
 /** Alertes « demande d'un invité » par borne et par heure : au-delà, la conversation est gardée sans nouvelle alerte */
 export const MAX_ALERTES_HEURE = 10;
 /** Échanges en texte libre repassés au modèle à chaque question */
@@ -286,14 +288,24 @@ export async function rechercher(borne: string, vers: Date, carte: string | unde
   if (ecart > RECHERCHE_JOURS * 86_400_000 || ecart < -RECHERCHE_MARGE_MIN * 60_000) return { seances: [] };
   const r = await seancesVers(borne, vers, { margeMin: RECHERCHE_MARGE_MIN, carte }, null, maintenant);
   if (!r) return null;
-  return {
-    seances: r.seances.slice(0, RECHERCHE_MAX).map((f) => ({
-      jeton: ecrireJeton(f.seance.identifiant, undefined, maintenant.getTime()),
-      le: heureSeance(f),
-      // Ce que l'invité a vu sur le terminal : le montant demandé, payé ou non
-      montantCents: f.paiement.paiements.find((p) => p.statut !== "REMBOURSEE")?.montantCents ?? null,
-    })),
-  };
+  return { seances: r.seances.slice(0, RECHERCHE_MAX).map((f) => trouvee(f, maintenant)) };
+}
+
+/** Une séance de la liste : de quoi la reconnaître (heure, montant) et le jeton qui ouvre sa conversation */
+const trouvee = (f: FicheSeance, maintenant: Date) => ({
+  jeton: ecrireJeton(f.seance.identifiant, undefined, maintenant.getTime()),
+  le: heureSeance(f),
+  // Ce que l'invité a vu sur le terminal : le montant demandé, payé ou non
+  montantCents: f.paiement.paiements.find((p) => p.statut !== "REMBOURSEE")?.montantCents ?? null,
+});
+
+/**
+ * Les dernières séances de la borne, la plus récente d'abord, chacune avec son jeton : ce que l'écran de l'autocollant
+ * montre en arrivant, pour que l'invité n'ait rien à saisir. null : borne inconnue.
+ */
+export async function dernieres(borne: string, maintenant = new Date()) {
+  const fiches = await dernieresSeances(borne, { heures: DERNIERES_HEURES, max: RECHERCHE_MAX }, null, maintenant);
+  return fiches && { seances: fiches.map((f) => trouvee(f, maintenant)) };
 }
 
 const retentionJours = () => {

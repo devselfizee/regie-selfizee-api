@@ -114,6 +114,20 @@ describe("POST /assistance/v1/recherche", () => {
     expect(JSON.stringify([r, carte])).not.toMatch(/1234|5678/);
   });
 
+  it("les dernières séances de la borne, la plus récente d'abord, sans donner d'heure", async () => {
+    await seanceNonDebitee();
+    await seancePayeeSansTirage();
+    // Elles datent de 30 et 40 minutes : autour de maintenant, on ne trouve rien
+    expect((await page.post("/recherche", { borne: "S513" }).expect(200)).body.seances).toEqual([]);
+    const r = (await page.post("/recherche", { borne: "S513", dernieres: true }).expect(200)).body;
+    expect(r.seances.map((s: { le: string }) => s.le)).toEqual([a(10), a(0)]);
+    expect(Object.keys(r.seances[0]).sort()).toEqual(["jeton", "le", "montantCents"]);
+    const c = (await page.post("/conversations", { jeton: r.seances[1].jeton }).expect(201)).body;
+    expect(c).toMatchObject({ seance: { code: "K7PX2M" }, statut: { verdict: "non_debite" } });
+    await page.post("/recherche", { borne: "S999", dernieres: true }).expect(404);
+    await page.post("/recherche", { borne: "S513", dernieres: false }).expect(400);
+  });
+
   it("borne inconnue : 404 ; heure trop ancienne ou dans le futur : aucune séance", async () => {
     await seanceNonDebitee();
     await page.post("/recherche", { borne: "S999" }).expect(404);

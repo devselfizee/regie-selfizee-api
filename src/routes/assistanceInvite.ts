@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { asynchrone, HttpError } from "../lib/http.js";
-import { borneInvite, demander, lire, ouvrir, rechercher, repondre, RefusAssistance } from "../assistance/conversations.js";
+import { borneInvite, demander, dernieres, lire, ouvrir, rechercher, repondre, RefusAssistance } from "../assistance/conversations.js";
 import { lireJeton } from "../assistance/jeton.js";
 import { texteLibreActif } from "../assistance/modele.js";
 import { BOUTONS } from "../assistance/reponses.js";
@@ -36,14 +36,17 @@ const rechercheSchema = z.object({
   // Instant avec fuseau (c'est le serveur de la page qui l'écrit) ; absent : maintenant
   vers: z.iso.datetime({ offset: true }).transform((s) => new Date(s)).optional(),
   carte: z.string().regex(/^\d{4}$/).optional(),
+  // Sans heure : les dernières séances de la borne, la plus récente d'abord
+  dernieres: z.literal(true).optional(),
 });
 
-// POST /assistance/v1/recherche { borne, vers?, carte? } — séances de la borne autour de cette heure, avec leur jeton
+// POST /assistance/v1/recherche { borne, vers?, carte? } — séances de la borne autour de cette heure, avec leur jeton ;
+// { borne, dernieres: true } — ses dernières séances
 assistanceInviteRouter.post(
   "/recherche",
   asynchrone(async (req, res) => {
     const d = rechercheSchema.parse(req.body);
-    const r = await rechercher(d.borne, d.vers ?? new Date(), d.carte);
+    const r = d.dernieres ? await dernieres(d.borne) : await rechercher(d.borne, d.vers ?? new Date(), d.carte);
     if (!r) throw new HttpError(404, "BORNE_INCONNUE");
     res.json(r);
   })
