@@ -144,13 +144,20 @@ describe("conversation d'un invité", () => {
     expect((await page.get(`/conversations/${c.id}`).expect(200)).body).toEqual(r);
   });
 
-  it("« Parler à quelqu'un » : une alerte de la Régie, une seule par séance, sans le contact de l'invité dedans", async () => {
+  it("« Parler à quelqu'un » : le bouton seul ne prévient personne, le message de l'invité lève l'alerte, une seule par séance, sans son contact dedans", async () => {
     await seanceNonDebitee();
     const c = await ouvrir(NON_DEBITEE);
+    // Il touche le bouton : on lui demande d'écrire son message, personne n'est encore prévenu
+    const demande = (await page.post(`/conversations/${c.id}/messages`, { bouton: "humain" }).expect(201)).body;
+    expect(demande).toMatchObject({ humainPrevenu: false, contactLaisse: false });
+    expect(demande.messages.at(-2)).toMatchObject({ auteur: "invite", code: "humain", texte: null });
+    expect(demande.messages.at(-1)).toMatchObject({ auteur: "assistant", code: "humain", donnees: { contact: false, transmis: false, prevenue: false } });
+    expect(await alertes()).toEqual([]);
+
     const r = (await page.post(`/conversations/${c.id}/messages`, { bouton: "humain", contact: "06 12 34 56 78", texte: "Le videur dit que j'ai payé" }).expect(201)).body;
     expect(r).toMatchObject({ humainPrevenu: true, contactLaisse: true });
-    expect(r.messages.at(-2)).toMatchObject({ auteur: "invite", code: "humain", texte: "Le videur dit que j'ai payé" });
-    expect(r.messages.at(-1)).toMatchObject({ auteur: "assistant", code: "humain", donnees: { contact: true } });
+    expect(r.messages.at(-2)).toMatchObject({ auteur: "invite", code: "equipe", texte: "Le videur dit que j'ai payé" });
+    expect(r.messages.at(-1)).toMatchObject({ auteur: "assistant", code: "humain", donnees: { contact: true, transmis: true, prevenue: true } });
     expect(JSON.stringify(r)).not.toContain("06 12");
 
     const [alerte, ...autres] = await alertes();
@@ -160,15 +167,18 @@ describe("conversation d'un invité", () => {
     expect(JSON.stringify(alerte)).not.toContain("06 12");
 
     // Il insiste, puis rouvre la page : pas d'autre alerte
-    await page.post(`/conversations/${c.id}/messages`, { bouton: "humain" }).expect(201);
+    await page.post(`/conversations/${c.id}/messages`, { bouton: "humain", texte: "Toujours personne" }).expect(201);
+    // Dans le chat, il écrit son numéro au fil du message : il est rangé à part, comme celui du formulaire
     const autre = await ouvrir(NON_DEBITEE);
-    await page.post(`/conversations/${autre.id}/messages`, { bouton: "humain" }).expect(201);
+    const chat = (await page.post(`/conversations/${autre.id}/messages`, { bouton: "humain", texte: "Rappelez-moi au 07 98 76 54 32, merci" }).expect(201)).body;
+    expect(chat).toMatchObject({ humainPrevenu: true, contactLaisse: true });
     expect(await alertes()).toHaveLength(1);
 
     // La Régie retrouve la conversation et le contact
     const liste = (await api.get(`/api/assistance/conversations?humain=1&seance=${NON_DEBITEE}`).expect(200)).body;
     expect(liste).toHaveLength(2);
     expect(liste.find((x: { id: string }) => x.id === c.id)).toMatchObject({ contact: "06 12 34 56 78", humainMotif: "demande", alerteId: alerte.id, lieuId });
+    expect(liste.find((x: { id: string }) => x.id === autre.id)).toMatchObject({ contact: "07 98 76 54 32", humainMotif: "demande" });
   });
 
   it("payé et tirage sans doute pas sorti : une personne est prévenue dès l'ouverture", async () => {
@@ -204,7 +214,7 @@ describe("conversation d'un invité", () => {
 
     // S'il le demande, une personne est prévenue même sans rien de reçu ; le lieu est celui où la borne est installée
     const vide = (await page.post("/conversations", { seance: `S513-${JOUR}-QQQQQQ` }).expect(201)).body;
-    await page.post(`/conversations/${vide.id}/messages`, { bouton: "humain" }).expect(201);
+    await page.post(`/conversations/${vide.id}/messages`, { bouton: "humain", texte: "La borne ne répond plus" }).expect(201);
     expect((await alertes()).map((x) => x.message)).toEqual([`S513 (Le Club) : un invité demande à parler à quelqu'un (séance S513-${JOUR}-QQQQQQ, rien reçu de la borne pour cette séance)`]);
 
     // Refus : identifiant illisible, trop ancien, borne inconnue, jeton et séance ensemble
@@ -218,7 +228,7 @@ describe("conversation d'un invité", () => {
   it("identifiants de séance inventés : dix alertes par borne et par heure au plus, les conversations restent", async () => {
     for (let i = 0; i < MAX_ALERTES_HEURE + 2; i++) {
       const c = (await page.post("/conversations", { seance: `S513-${JOUR}-FAUX${String(i).padStart(2, "0")}` }).expect(201)).body;
-      expect((await page.post(`/conversations/${c.id}/messages`, { bouton: "humain" }).expect(201)).body.humainPrevenu).toBe(true);
+      expect((await page.post(`/conversations/${c.id}/messages`, { bouton: "humain", texte: "Au secours" }).expect(201)).body.humainPrevenu).toBe(true);
     }
     expect(await alertes()).toHaveLength(MAX_ALERTES_HEURE);
     expect(await prisma.assistanceConversation.count({ where: { humainMotif: "demande" } })).toBe(MAX_ALERTES_HEURE + 2);

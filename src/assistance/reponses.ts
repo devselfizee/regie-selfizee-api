@@ -67,10 +67,23 @@ export const motifAutomatique = (s: StatutInvite): "geste_a_prevoir" | "a_verifi
 export type Reponse =
   | { code: "paiement"; donnees: StatutInvite }
   | { code: "photo"; donnees: { cas: CasPhoto; montantDebiteCents: number } }
-  | { code: "humain"; donnees: { contact: boolean } };
+  /**
+   * « Parler à quelqu'un ». transmis false : l'invité vient de toucher le bouton, on lui demande d'écrire son message
+   * (personne n'est encore prévenu pour autant) ; true : son message ou son contact est parti à l'équipe.
+   */
+  | { code: "humain"; donnees: { contact: boolean; transmis: boolean; prevenue: boolean } };
 
-export function reponse(bouton: Bouton, s: StatutInvite, contactLaisse = false): Reponse {
+/**
+ * Le premier e-mail ou numéro de téléphone écrit dans un message pour l'équipe : de quoi recontacter l'invité, rangé à
+ * part de la conversation. null : il n'en a pas donné.
+ */
+export function extraireContact(texte: string): string | null {
+  const trouve = /[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>(),;]+/.exec(texte) ?? /(?:\+|00)?\d(?:[\s.\-()]*\d){7,}/.exec(texte);
+  return trouve ? trouve[0].replace(/[.,;]+$/, "").slice(0, 200) : null;
+}
+
+export function reponse(bouton: Bouton, s: StatutInvite, contactLaisse = false, transmis = true, prevenue = transmis): Reponse {
   if (bouton === "debit") return { code: "paiement", donnees: s };
   if (bouton === "photo") return { code: "photo", donnees: { cas: casPhoto(s), montantDebiteCents: s.montantDebiteCents } };
-  return { code: "humain", donnees: { contact: contactLaisse } };
+  return { code: "humain", donnees: { contact: contactLaisse, transmis, prevenue } };
 }

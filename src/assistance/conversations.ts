@@ -4,7 +4,7 @@ import { notifierAlertes } from "../alertes/notifications.js";
 import { ficheSeance, seancesVers, type FicheSeance, type PerimetreSeances } from "./ficheSeance.js";
 import { ecrireJeton } from "./jeton.js";
 import { rediger, texteLibreActif } from "./modele.js";
-import { casPhoto, motifAutomatique, reponse, statutInvite, type Bouton, type StatutInvite } from "./reponses.js";
+import { casPhoto, extraireContact, motifAutomatique, reponse, statutInvite, type Bouton, type StatutInvite } from "./reponses.js";
 
 // Conversations de la page d'assistance (étape 3, 17/12/2026) : l'invité touche un bouton, le serveur relit la fiche
 // de sa séance et répond. Une personne est prévenue par une alerte de la Régie quand l'invité le demande, ou toute
@@ -187,7 +187,14 @@ export async function lire(id: string, maintenant = new Date()): Promise<VueConv
   return c && f ? vue(c, f) : null;
 }
 
-/** L'invité touche un bouton : son message et la réponse sont enregistrés. null : conversation inconnue ou purgée. */
+/**
+ * L'invité touche un bouton : son message et la réponse sont enregistrés. null : conversation inconnue ou purgée.
+ *
+ * « Parler à quelqu'un » se fait en deux temps (21/12/2026). Le bouton seul ne prévient personne : la réponse demande à
+ * l'invité d'écrire son message. C'est ce message (bouton humain avec un texte ou un contact, enregistré sous le code
+ * « equipe ») qui lève l'alerte : une alerte sans message ni contact ne donnait rien à faire à l'équipe, et l'invité
+ * lisait « une personne est prévenue » avant d'avoir rien envoyé.
+ */
 export async function repondre(
   id: string,
   m: { bouton: Bouton; contact?: string; texte?: string },
@@ -198,17 +205,20 @@ export async function repondre(
   if (!c || !f) return null;
   if ((await prisma.assistanceMessage.count({ where: { conversationId: id, auteur: "invite" } })) >= MAX_MESSAGES) throw new RefusAssistance("LIMITE");
 
-  await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "invite", code: m.bouton, texte: m.bouton === "humain" ? (m.texte ?? null) : null } });
+  const pourEquipe = m.bouton === "humain" && !!(m.contact || m.texte);
+  await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "invite", code: pourEquipe ? "equipe" : m.bouton, texte: pourEquipe ? (m.texte ?? null) : null } });
   const statut = statutInvite(f);
-  if (m.bouton === "humain") {
-    if (m.contact) c = await prisma.assistanceConversation.update({ where: { id }, data: { contact: m.contact } });
+  if (pourEquipe) {
+    // Dans le chat, l'invité écrit son contact au fil de son message : on le range à part, comme celui du formulaire
+    const contact = m.contact ?? (m.texte ? extraireContact(m.texte) : null);
+    if (contact) c = await prisma.assistanceConversation.update({ where: { id }, data: { contact } });
     c = await prevenir(c, f, "demande", maintenant);
   } else {
     // La fiche a pu changer depuis l'ouverture (vente arrivée entre-temps)
     const auto = motifAutomatique(statut);
     if (auto && !c.humainPrevenuLe) c = await prevenir(c, f, auto, maintenant);
   }
-  const r = reponse(m.bouton, statut, !!c.contact);
+  const r = reponse(m.bouton, statut, !!c.contact, pourEquipe, !!c.humainPrevenuLe);
   await prisma.assistanceMessage.create({ data: { conversationId: id, auteur: "assistant", code: r.code, donnees: r.donnees as unknown as Prisma.InputJsonValue } });
   return vue(c, f);
 }

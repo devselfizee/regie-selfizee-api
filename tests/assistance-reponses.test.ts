@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ecrireJeton, lireJeton } from "../src/assistance/jeton.js";
-import { casPhoto, motifAutomatique, reponse, type StatutInvite } from "../src/assistance/reponses.js";
+import { casPhoto, extraireContact, motifAutomatique, reponse, type StatutInvite } from "../src/assistance/reponses.js";
 
 // Assistance aux invités, étape 3 : jeton de séance et réponses des boutons (règles pures, sans base)
 
@@ -76,7 +76,17 @@ describe("réponses des boutons", () => {
     const s = statut({ imprimanteEnErreur: true, suite: "geste_a_prevoir" });
     expect(reponse("debit", s)).toEqual({ code: "paiement", donnees: s });
     expect(reponse("photo", s)).toEqual({ code: "photo", donnees: { cas: "payee_non_sortie", montantDebiteCents: 800 } });
-    expect(reponse("humain", s)).toEqual({ code: "humain", donnees: { contact: false } });
-    expect(reponse("humain", s, true)).toEqual({ code: "humain", donnees: { contact: true } });
+    // « Parler à quelqu'un » : le bouton seul (rien n'est transmis), puis le message pour l'équipe
+    expect(reponse("humain", s, false, false, false)).toEqual({ code: "humain", donnees: { contact: false, transmis: false, prevenue: false } });
+    expect(reponse("humain", s, false, false, true)).toEqual({ code: "humain", donnees: { contact: false, transmis: false, prevenue: true } });
+    expect(reponse("humain", s)).toEqual({ code: "humain", donnees: { contact: false, transmis: true, prevenue: true } });
+    expect(reponse("humain", s, true)).toEqual({ code: "humain", donnees: { contact: true, transmis: true, prevenue: true } });
+  });
+
+  it("le contact écrit au fil d'un message pour l'équipe : le premier e-mail, sinon le premier numéro", () => {
+    expect(extraireContact("Rappelez-moi au 06 12 34 56 78, merci")).toBe("06 12 34 56 78");
+    expect(extraireContact("mon mail : Lea.Martin@exemple.fr. Merci !")).toBe("Lea.Martin@exemple.fr");
+    expect(extraireContact("+33 6 12 34 56 78 ou lea@exemple.fr")).toBe("lea@exemple.fr");
+    expect(extraireContact("La photo n'est pas sortie à 23h40, j'ai payé 8 €")).toBeNull();
   });
 });

@@ -113,7 +113,8 @@ assistanceInviteRouter.get(
 const messageSchema = z
   .object({
     bouton: z.enum(BOUTONS).optional(),
-    // « Parler à quelqu'un » : de quoi être recontacté (e-mail ou téléphone) et un mot, tous deux facultatifs
+    // « Parler à quelqu'un » : le bouton seul d'abord, puis de quoi être recontacté (e-mail ou téléphone) et un mot.
+    // C'est ce second envoi qui prévient l'équipe (conversations.ts).
     contact: z
       .string()
       .trim()
