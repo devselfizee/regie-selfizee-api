@@ -47,7 +47,7 @@ export interface VueConversation {
     code: string;
     borne: string;
     lieu: string | null;
-    /** Début de la séance, à défaut heure du premier paiement */
+    /** Heure du paiement (accepté, à défaut tenté) ; sans paiement, début de la séance */
     le: Date | null;
   };
   statut: StatutInvite;
@@ -58,7 +58,17 @@ export interface VueConversation {
   messages: { id: number; auteur: string; code: string | null; donnees: unknown; texte: string | null; le: Date }[];
 }
 
-const heureSeance = (f: FicheSeance) => f.seance.debut ?? f.paiement.paiements[0]?.le ?? null;
+/**
+ * L'heure qu'on donne à la séance : celle du paiement (22/12/2026). C'est l'heure de la notification de la banque sur le
+ * téléphone de l'invité, et celle que l'équipe lit dans la liste des ventes ; le début de la séance tombe quelques
+ * minutes plus tôt, et en soirée ces minutes séparent plusieurs séances. Le dernier paiement accepté, à défaut la
+ * dernière tentative ; sans aucun passage au terminal, le début de la séance.
+ */
+function heureSeance(f: FicheSeance): Date | null {
+  const passages = f.paiement.paiements.filter((p) => p.statut !== "REMBOURSEE");
+  const retenu = passages.filter((p) => p.statut === "ACCEPTEE").at(-1) ?? passages.at(-1);
+  return retenu?.le ?? f.seance.debut;
+}
 const euros = (cents: number) => `${(cents / 100).toFixed(2).replace(".", ",")} €`;
 
 /** Le lieu de la séance ; tant que la borne n'a rien envoyé, celui de la conversation (où la borne était à l'ouverture). */

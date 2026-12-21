@@ -101,11 +101,12 @@ describe("POST /assistance/v1/recherche", () => {
     await seancePayeeSansTirage();
     const r = (await page.post("/recherche", { borne: "s513", vers: a(3) }).expect(200)).body;
     expect(r.seances).toHaveLength(2);
-    expect(r.seances[0]).toMatchObject({ le: a(0), montantCents: 800 });
+    // L'heure donnée est celle du passage au terminal (a(2)), pas celle du début de la séance (a(0))
+    expect(r.seances[0]).toMatchObject({ le: a(2), montantCents: 800 });
     expect(Object.keys(r.seances[0]).sort()).toEqual(["etat", "jeton", "le", "montantCents", "tirages"]);
     // Le jeton ouvre la conversation de cette séance
     const c = (await page.post("/conversations", { jeton: r.seances[0].jeton, langue: "es" }).expect(201)).body;
-    expect(c).toMatchObject({ langue: "es", seance: { code: "K7PX2M", borne: "S513", lieu: "Le Club", le: a(0) }, statut: { verdict: "non_debite" } });
+    expect(c).toMatchObject({ langue: "es", seance: { code: "K7PX2M", borne: "S513", lieu: "Le Club", le: a(2) }, statut: { verdict: "non_debite" } });
 
     const carte = (await page.post("/recherche", { borne: "S513", vers: a(3), carte: "5678" }).expect(200)).body;
     expect(carte.seances).toHaveLength(1);
@@ -120,7 +121,7 @@ describe("POST /assistance/v1/recherche", () => {
     // Elles datent de 30 et 40 minutes : autour de maintenant, on ne trouve rien
     expect((await page.post("/recherche", { borne: "S513" }).expect(200)).body.seances).toEqual([]);
     const r = (await page.post("/recherche", { borne: "S513", dernieres: true }).expect(200)).body;
-    expect(r.seances.map((s: { le: string }) => s.le)).toEqual([a(10), a(0)]);
+    expect(r.seances.map((s: { le: string }) => s.le)).toEqual([a(10), a(2)]);
     // De quoi reconnaître la sienne quand l'heure et le prix se ressemblent : ce que la séance est devenue
     expect(r.seances.map((s: { etat: string }) => s.etat)).toEqual(["payee_non_sortie", "non_debite"]);
     const c = (await page.post("/conversations", { jeton: r.seances[1].jeton }).expect(201)).body;
@@ -227,7 +228,7 @@ describe("conversation d'un invité", () => {
 
     // Elle arrive : la même conversation répond, sans rouvrir
     await seanceNonDebitee();
-    expect((await page.get(`/conversations/${c.id}`).expect(200)).body).toMatchObject({ statut: { verdict: "non_debite" }, seance: { lieu: "Le Club", le: a(0) } });
+    expect((await page.get(`/conversations/${c.id}`).expect(200)).body).toMatchObject({ statut: { verdict: "non_debite" }, seance: { lieu: "Le Club", le: a(2) } });
 
     // S'il le demande, une personne est prévenue même sans rien de reçu ; le lieu est celui où la borne est installée
     const vide = (await page.post("/conversations", { seance: `S513-${JOUR}-QQQQQQ` }).expect(201)).body;
@@ -358,7 +359,7 @@ describe("/assistance/v1 — texte libre (modèle de langage)", () => {
       historique: [],
       question: "j'ai payé ou pas ? mon mail : [coordonnées masquées]",
     });
-    expect(recues[0].seanceLe?.toISOString()).toBe(a(0));
+    expect(recues[0].seanceLe?.toISOString()).toBe(a(2));
     // Rien qui identifie la séance ou l'invité ne part
     expect(JSON.stringify(recues[0])).not.toMatch(/K7PX2M|S513|1234|jean@/);
     expect(r.humainPrevenu).toBe(false);
