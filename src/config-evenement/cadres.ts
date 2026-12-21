@@ -33,6 +33,10 @@ export const cadreSchema = z.object({
   canvas: z.string().min(2),
   image: dataUrl("png"),
   vignette: dataUrl("jpeg").nullish(),
+  // Le dessin que le studio avait ouvert (cadre du lieu repris, cadre rouvert), et s'il l'enregistre sans l'avoir
+  // retouché : voir `dessinDe` (routes/cadresEvenement.ts)
+  dessin: z.string().regex(/^[a-f0-9-]{32,36}$/).nullish(),
+  inchange: z.boolean().optional(),
 });
 export type CadreSaisi = z.infer<typeof cadreSchema>;
 
@@ -44,4 +48,15 @@ export function verifierCadre(gabarit: Gabarit, c: CadreSaisi): string | null {
     return `Le gabarit « ${c.gabaritStudioId} » du studio ne convient pas (attendu : ${regle.gabaritsStudio.join(", ")}).`;
   if (c.nbPoses !== regle.poses) return `Ce gabarit attend ${regle.poses} pose${regle.poses > 1 ? "s" : ""}, le cadre en a ${c.nbPoses}.`;
   return null;
+}
+
+/** Un cadre par dessin, le premier de la liste ; `copies` : combien d'autres cadres du lieu ont le même dessin. */
+export function unParDessin<T extends { dessin: string }>(cadres: T[]): (T & { copies: number })[] {
+  const parDessin = new Map<string, T & { copies: number }>();
+  for (const c of cadres) {
+    const garde = parDessin.get(c.dessin);
+    if (garde) garde.copies++;
+    else parDessin.set(c.dessin, { ...c, copies: 0 });
+  }
+  return [...parDessin.values()];
 }

@@ -1364,6 +1364,9 @@ model CadreEvenement {
   // Rendu du cadre en taille réelle (data URL PNG) et vignette (data URL JPEG)
   image             String
   vignette          String?
+  // Identifiant du dessin : une copie (cadre du lieu repris sans retouche, « Dupliquer ») garde celui de son
+  // modèle, un cadre retouché en reçoit un nouveau. La liste « Cadres du lieu » n'en montre qu'un par dessin.
+  dessin            String   @default(uuid()) @db.VarChar(36)
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 

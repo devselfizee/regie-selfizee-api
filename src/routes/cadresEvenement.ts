@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import { type UtilisateurRequest } from "../middleware/utilisateur.js";
-import { cadreSchema, verifierCadre } from "../config-evenement/cadres.js";
+import { cadreSchema, unParDessin, verifierCadre, type CadreSaisi } from "../config-evenement/cadres.js";
 import { reglagesSchema } from "../config-evenement/reglages.js";
 import { chemins, cible, evenementDe, toucher } from "../config-evenement/acces.js";
 import { requirePerm } from "../middleware/permissions.js";
@@ -16,7 +17,7 @@ const voir = requirePerm("evenements.view");
 const modifier = requirePerm("evenements.edit");
 
 // Sans le canvas ni le rendu : la liste ne sert qu'aux vignettes de l'écran Gabarits
-const resume = { compositionId: true, gabarit: true, nom: true, formatId: true, gabaritStudioId: true, nbPoses: true, vignette: true, updatedAt: true } as const;
+const resume = { compositionId: true, gabarit: true, nom: true, formatId: true, gabaritStudioId: true, nbPoses: true, vignette: true, dessin: true, updatedAt: true } as const;
 const compositionParam = z.string().regex(/^[a-z0-9-]{1,40}$/);
 
 /** L'événement enregistré visé ; un cadre n'existe pas sans lui (le code et les réglages viennent avec). */
@@ -24,6 +25,22 @@ async function evenementEnregistre(lieuId: number, eid: number | null) {
   const e = await evenementDe(lieuId, eid);
   if (!e) throw new HttpError(400, "PAS_ENCORE_ENREGISTRE", "Enregistrez d'abord la fiche événement");
   return e;
+}
+
+/**
+ * Le dessin d'un cadre qu'on enregistre. Le studio annonce celui qu'il avait ouvert (cadre du lieu repris, cadre
+ * rouvert) : le cadre le garde s'il existe bien pour ce lieu et ce gabarit, et si rien n'a été retouché, ce que
+ * dit le studio (`inchange`) ou, à défaut, un rendu identique au pixel près. Sinon c'est un dessin nouveau.
+ */
+async function dessinDe(lieuId: number, gabarit: string, saisi: Pick<CadreSaisi, "dessin" | "inchange" | "image">): Promise<string> {
+  if (saisi.dessin) {
+    const meme = await prisma.cadreEvenement.findFirst({
+      where: { lieuId, gabarit, dessin: saisi.dessin, ...(saisi.inchange ? {} : { image: saisi.image }) },
+      select: { id: true },
+    });
+    if (meme) return saisi.dessin;
+  }
+  return randomUUID();
 }
 
 // GET …/cadres — les cadres de l'événement, sans leur contenu
@@ -40,6 +57,8 @@ cadresEvenementRouter.get(
 // GET /api/lieux/:id/cadres-du-lieu?gabarit= — les cadres de tous les événements du lieu (par défaut et
 // personnalisés), sans leur contenu : le départ « Cadre du lieu » du studio, pour repartir d'un cadre existant.
 // Le contenu se lit ensuite sur la route du cadre (…/cadres/:composition de son événement).
+// Un seul cadre par dessin (retour du 21/12/2026 : chaque cadre repris d'un événement à l'autre revenait dans la
+// liste, autant de fois qu'il avait été copié).
 cadresEvenementRouter.get(
   "/:id/cadres-du-lieu",
   voir,
@@ -53,7 +72,7 @@ cadresEvenementRouter.get(
       orderBy: { updatedAt: "desc" },
     });
     // Le par défaut d'abord, puis les événements personnalisés, chacun avec ses cadres du plus récent au plus ancien
-    res.json(cadres.sort((a, b) => Number(b.evenement.habituel) - Number(a.evenement.habituel)));
+    res.json(unParDessin(cadres.sort((a, b) => Number(b.evenement.habituel) - Number(a.evenement.habituel))));
   })
 );
 
@@ -84,6 +103,8 @@ cadresEvenementRouter.put(
     const { lieuId, eid } = cible(req);
     const compositionId = compositionParam.parse(req.params.composition);
     const saisi = cadreSchema.parse(req.body);
+    // `dessin` et `inchange` : ce qu'annonce le studio, pas des colonnes à écrire telles quelles
+    const { dessin: _annonce, inchange: _inchange, ...contenu } = saisi;
     const e = await evenementEnregistre(lieuId, eid);
     const composition = reglagesSchema.parse(e.reglages).gabarits.choisis.find((c) => c.id === compositionId);
     if (!composition) throw new HttpError(404, "INTROUVABLE", "Cette composition n'est pas (ou plus) dans l'événement : enregistrez la fiche.");
@@ -91,7 +112,8 @@ cadresEvenementRouter.put(
     if (refus) throw new HttpError(400, "CADRE_INVALIDE", refus);
 
     const cle = { configEvenementId_compositionId: { configEvenementId: e.id, compositionId } };
-    const donnees = { ...saisi, gabarit: composition.gabarit, gabaritStudioId: saisi.gabaritStudioId ?? null, vignette: saisi.vignette ?? null };
+    const dessin = await dessinDe(lieuId, composition.gabarit, saisi);
+    const donnees = { ...contenu, gabarit: composition.gabarit, gabaritStudioId: saisi.gabaritStudioId ?? null, vignette: saisi.vignette ?? null, dessin };
     const existant = await prisma.cadreEvenement.findUnique({ where: cle, select: { id: true } });
     const cadre = await prisma.cadreEvenement.upsert({
       where: cle,
@@ -128,8 +150,9 @@ cadresEvenementRouter.post(
     if (!original) throw new HttpError(404, "INTROUVABLE", "Pas de cadre à dupliquer pour cette composition");
     if (original.gabarit !== composition.gabarit) throw new HttpError(400, "CADRE_INVALIDE", "Un cadre ne se duplique que vers le même gabarit du kit");
 
-    const { nom, formatId, gabaritStudioId, nbPoses, canvas, image, vignette, gabarit } = original;
-    const donnees = { nom, formatId, gabaritStudioId, nbPoses, canvas, image, vignette, gabarit };
+    // Copie conforme : même dessin que l'original
+    const { nom, formatId, gabaritStudioId, nbPoses, canvas, image, vignette, gabarit, dessin } = original;
+    const donnees = { nom, formatId, gabaritStudioId, nbPoses, canvas, image, vignette, gabarit, dessin };
     const cadre = await prisma.cadreEvenement.upsert({
       where: { configEvenementId_compositionId: { configEvenementId: e.id, compositionId: vers } },
       create: { lieuId, configEvenementId: e.id, compositionId: vers, ...donnees },

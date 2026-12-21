@@ -295,7 +295,7 @@ configEvenementRouter.post(
     // Les cadres gardent leur composition : les réglages copiés pointent sur les mêmes identifiants
     const cadres = await prisma.cadreEvenement.findMany({
       where: { configEvenementId: source.id },
-      select: { compositionId: true, gabarit: true, nom: true, formatId: true, gabaritStudioId: true, nbPoses: true, canvas: true, image: true, vignette: true },
+      select: { compositionId: true, gabarit: true, nom: true, formatId: true, gabaritStudioId: true, nbPoses: true, canvas: true, image: true, vignette: true, dessin: true },
     });
     if (cadres.length) await prisma.cadreEvenement.createMany({ data: cadres.map((c) => ({ ...c, lieuId, configEvenementId: e.id })) });
     // Les photos d'exemple suivent aussi
@@ -338,7 +338,7 @@ configEvenementRouter.post(
     const [cadres, illustrations] = await Promise.all([
       prisma.cadreEvenement.findMany({
         where: { configEvenementId: source!.id },
-        select: { compositionId: true, gabarit: true, nom: true, formatId: true, gabaritStudioId: true, nbPoses: true, canvas: true, image: true, vignette: true },
+        select: { compositionId: true, gabarit: true, nom: true, formatId: true, gabaritStudioId: true, nbPoses: true, canvas: true, image: true, vignette: true, dessin: true },
       }),
       prisma.illustrationEvenement.findMany({
         where: { configEvenementId: source!.id },
