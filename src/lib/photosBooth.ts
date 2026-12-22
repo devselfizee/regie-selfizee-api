@@ -311,17 +311,18 @@ const jour = (d: Date) => d.toISOString().slice(0, 10);
  * jours choisis dans la galerie ; un booth par défaut n'a pas de dates, seulement celles de la galerie. Bornes : celles
  * affectées au lieu sur la période. Chaque photo est marquée « vendue » si une vraie vente du lieu a son photo_uuid.
  */
-export async function photosCreneauBooth(
-  lieuId: number,
-  c: { code: string; nom: string | null; parDefaut: boolean; dateDebut: Date; dateFin: Date; heureDebut: string | null; heureFin: string | null },
-  f: { du?: string; au?: string; page: number }
-) {
+export type CreneauBooth = { code: string; nom: string | null; parDefaut: boolean; dateDebut: Date; dateFin: Date; heureDebut: string | null; heureFin: string | null };
+
+/**
+ * Ce qu'on demande à Booth pour un créneau : période (celle du créneau en heure de Paris, réduite aux jours choisis ;
+ * aucune pour un booth par défaut, hors jours choisis) et bornes affectées au lieu sur cette période. Vide : rien à lire.
+ */
+export async function perimetreCreneauBooth(lieuId: number, c: CreneauBooth, f: { du?: string; au?: string } = {}) {
   const bornesDu = [!c.parDefaut ? `${jour(c.dateDebut)} ${c.heureDebut ?? "00:00"}:00` : null, f.du ? `${f.du} 00:00:00` : null].filter((x): x is string => !!x);
   const bornesAu = [!c.parDefaut ? `${jour(c.dateFin)} ${c.heureFin ? `${c.heureFin}:00` : "23:59:59"}` : null, f.au ? `${f.au} 23:59:59` : null].filter((x): x is string => !!x);
   const du = bornesDu.sort().at(-1); // le plus tard des débuts
   const au = bornesAu.sort().at(0); // la plus tôt des fins
-  const vide = { total: 0, page: f.page, parPage: PAR_PAGE_BOOTH, du: du ?? null, au: au ?? null, bornes: [] as string[], photos: [] };
-  if (du && au && du > au) return vide;
+  if (du && au && du > au) return { du, au, bornes: [] as string[] };
 
   const affectations = await prisma.affectationBorne.findMany({
     where: {
@@ -331,7 +332,24 @@ export async function photosCreneauBooth(
     },
     select: { borne: { select: { identifiant: true } } },
   });
-  const bornes = [...new Set(affectations.map((a) => a.borne.identifiant))].sort();
+  return { du, au, bornes: [...new Set(affectations.map((a) => a.borne.identifiant))].sort() };
+}
+
+/** Une photo de Booth telle que la Régie la montre (galerie interne et galerie client). */
+export const photoDeBooth = (p: z.infer<typeof photoBoothSchema>) => ({
+  uuid: p.uuid,
+  borne: p.borne,
+  datePhoto: instantDeBooth(p.date_photo),
+  video: p.type_media === "video",
+  urlPhoto: p.url_photo,
+  urlVignette: p.url_vignette,
+  nbTirages: p.count_print,
+  test: p.test,
+});
+
+export async function photosCreneauBooth(lieuId: number, c: CreneauBooth, f: { du?: string; au?: string; page: number }) {
+  const { du, au, bornes } = await perimetreCreneauBooth(lieuId, c, f);
+  const vide = { total: 0, page: f.page, parPage: PAR_PAGE_BOOTH, du: du ?? null, au: au ?? null, bornes: [] as string[], photos: [] };
   if (!bornes.length) return vide;
 
   const liste = await listePhotosBooth({ code: c.code, bornes, du, au, page: f.page, parPage: PAR_PAGE_BOOTH });
@@ -348,14 +366,7 @@ export async function photosCreneauBooth(
     au: au ?? null,
     bornes,
     photos: liste.photos.map((p) => ({
-      uuid: p.uuid,
-      borne: p.borne,
-      datePhoto: instantDeBooth(p.date_photo),
-      video: p.type_media === "video",
-      urlPhoto: p.url_photo,
-      urlVignette: p.url_vignette,
-      nbTirages: p.count_print,
-      test: p.test,
+      ...photoDeBooth(p),
       vendue: !!p.uuid && vendues.has(forme(p.uuid)),
       lienBooth: p.uuid ? lienBooth({ code: c.code, photoUuid: p.uuid }) : null,
     })),

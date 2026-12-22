@@ -15,7 +15,11 @@ export interface Pied {
   oubli?: string;
   /** « Tu reçois ce mail parce que… » */
   raison: string;
+  /** Ligne sur la conservation ; absente : « Photos et e-mail conservés 90 jours, puis effacés. », vide : aucune */
+  conservation?: string;
 }
+
+const CONSERVATION = "Photos et e-mail conservés 90 jours, puis effacés.";
 
 export interface MailPret {
   sujet: string;
@@ -57,7 +61,7 @@ ${lignes}
     <img src="${h(pied.logo)}" width="90" height="17" alt="Selfizee" style="display:inline-block;border:0;opacity:.7;"><br>
     Selfizee SAS · photobooth · contact@selfizee.fr<br>
     ${h(pied.raison)}<br>
-    Photos et e-mail conservés 90 jours, puis effacés. <a href="${h(pied.viePrivee)}" style="color:#9d8fb8;">Vie privée</a>${pied.oubli ? ` · <a href="${h(pied.oubli)}" style="color:#9d8fb8;">Supprimer mes photos</a>` : ""}
+    ${pied.conservation === "" ? "" : `${h(pied.conservation ?? CONSERVATION)} `}<a href="${h(pied.viePrivee)}" style="color:#9d8fb8;">Vie privée</a>${pied.oubli ? ` · <a href="${h(pied.oubli)}" style="color:#9d8fb8;">Supprimer mes photos</a>` : ""}
   </td></tr>
 </table>
 </td></tr>
@@ -289,12 +293,61 @@ export function mailIntrouvable(d: DonneesIntrouvable): MailPret {
   return { sujet: "On n'a pas retrouvé ta photo", html: gabarit("La borne ne nous l'a pas encore envoyée.", lignes.join("\n"), d.pied), texte };
 }
 
+// ─── Galerie client (galerie.selfizee.fr) : envoyée depuis la Régie à l'organisateur de l'événement ───
+
+export interface DonneesGalerie {
+  /** Nom de l'événement */
+  titre: string;
+  /** Message saisi dans la Régie, en texte (les retours à la ligne sont gardés) */
+  message: string;
+  lien: string;
+  /** Code d'accès affiché (K7PX-2M9Q) */
+  code: string;
+  /** Dernier jour de disponibilité (AAAA-MM-JJ) ; absent : pas de date annoncée */
+  finLe?: string;
+  pied: Pied;
+}
+
+/** Objet du mail de la galerie (repris par l'aperçu de la Régie). */
+export const sujetGalerie = (titre: string) => `Vos photos : ${titre}`;
+
+/** Message proposé dans la Régie, modifiable avant l'envoi. */
+export const messageGalerie = (titre: string) =>
+  `Bonjour,\n\nLes photos et vidéos de « ${titre} » sont en ligne. Vous pouvez les regarder, les télécharger et les partager avec vos invités.\n\nBonne découverte !`;
+
+export function mailGalerie(d: DonneesGalerie): MailPret {
+  const fin = d.finLe ? `Disponible jusqu'au ${jourMoisAn(new Date(`${d.finLe}T12:00:00Z`))}.` : null;
+  const paragraphes = d.message.trim().split(/\n{2,}/).map((p) => h(p.trim()).replace(/\n/g, "<br>"));
+  const lignes = [
+    titre("Vos photos<br>sont en ligne.", 22),
+    ...paragraphes.map((p) => ligne(p, `padding:0 0 14px;${ARIAL}font-size:16px;line-height:1.55;color:#f7f1ff;text-align:left;`)),
+    `  <tr><td align="center" style="padding:12px 0 22px;">${bouton(d.lien, "Voir la galerie", true)}</td></tr>`,
+    bloc(
+      `      <div style="${ARIAL}font-size:13px;line-height:1.5;color:#cbbfe0;">Code d'accès, si on vous le demande</div>
+      <div style="${NOIR}font-size:26px;letter-spacing:3px;color:#ffe14d;padding-top:6px;">${h(d.code)}</div>${fin ? `
+      <div style="${ARIAL}font-size:13px;line-height:1.5;color:#cbbfe0;padding-top:10px;">${h(fin)}</div>` : ""}`,
+      "#2b1d44"
+    ),
+  ];
+  const texte = [
+    "VOS PHOTOS SONT EN LIGNE.",
+    d.message.trim(),
+    "",
+    `Voir la galerie : ${d.lien}`,
+    `Code d'accès, si on vous le demande : ${d.code}`,
+    ...(fin ? [fin] : []),
+    "",
+    ...piedTexte(d.pied),
+  ].join("\n");
+  return { sujet: sujetGalerie(d.titre), html: gabarit(`Toutes les photos de « ${d.titre} » sont en ligne.`, lignes.join("\n"), d.pied), texte };
+}
+
 function piedTexte(p: Pied): string[] {
   return [
     "—",
     "Selfizee SAS · photobooth · contact@selfizee.fr",
     p.raison,
-    "Photos et e-mail conservés 90 jours, puis effacés.",
+    ...(p.conservation === "" ? [] : [p.conservation ?? CONSERVATION]),
     `Vie privée : ${p.viePrivee}`,
     ...(p.oubli ? [`Supprimer mes photos : ${p.oubli}`] : []),
   ];

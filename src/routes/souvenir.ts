@@ -33,7 +33,7 @@ function memeSecret(recu: string, attendu: string): boolean {
 }
 
 /** Appel serveur à serveur de la page souvenir : 503 tant que le secret n'est pas configuré, 401 s'il est faux. */
-function serveurSouvenir(req: Request, res: Response, next: NextFunction) {
+export function serveurSouvenir(req: Request, res: Response, next: NextFunction) {
   const attendu = process.env.SOUVENIR_API_SECRET;
   if (!attendu) return res.status(503).json({ error: "SOUVENIR_DESACTIVE" });
   const recu = req.headers[EN_TETE];
@@ -259,12 +259,12 @@ souvenirRouter.get(
 );
 
 /** Refuse (404, sans détail) une URL de fichier mal signée ou expirée. */
-function verifierSignature(req: Request) {
+export function verifierSignature(req: Request) {
   if (!signatureValide(req.path, req.query.exp, req.query.sig)) throw new HttpError(404, "INTROUVABLE");
 }
 
 /** En-têtes communs des fichiers : cache privé jusqu'à l'expiration de l'URL, jamais indexés. */
-function entetes(res: Response, type: string, exp: unknown) {
+export function entetes(res: Response, type: string, exp: unknown) {
   res.setHeader("Content-Type", type);
   res.setHeader("Cache-Control", `private, max-age=${Math.max(0, Number(exp) - Math.floor(Date.now() / 1000))}`);
   res.setHeader("X-Robots-Tag", "noindex");

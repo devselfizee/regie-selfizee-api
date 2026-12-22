@@ -125,6 +125,11 @@ const GROUPES: Groupe[] = [
     permissions: [
       { key: "medias.view", label: "Voir les photos et vidéos des séances" },
       { key: "medias.manage", label: "Relancer les téléchargements de médias" },
+      {
+        key: "medias.galerie_partager",
+        label: "Créer et partager la galerie client d'un événement",
+        description: "Lien et code d'accès de la galerie publique (galerie.selfizee.fr), date de fin, désactivation, envoi par e-mail. Sur les lieux de son périmètre.",
+      },
       { key: "souvenir.contacts_view", label: "Voir et exporter les contacts laissés par les invités (page souvenir)", description: "Données personnelles : e-mails des invités." },
       {
         key: "souvenir.contacts_selfizee_view",

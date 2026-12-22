@@ -38,6 +38,7 @@ import { coutsBornesRouter, coutsRouter, interventionsRouter, rentabiliteRouter 
 import { mesPhotosRouter } from "./routes/mesPhotos.js";
 import { synchroPikcloudRouter } from "./routes/synchroPikcloud.js";
 import { souvenirRouter } from "./routes/souvenir.js";
+import { galeriesPubliquesRouter, galeriesRouter } from "./routes/galeries.js";
 import { cartesPublicRouter } from "./routes/cartesPublic.js";
 import { webhookStripeRouter } from "./routes/webhookStripe.js";
 import { webhookMailjetRouter } from "./routes/webhookMailjet.js";
@@ -116,6 +117,8 @@ export function creerApp() {
 
   // Page souvenir (myevent.selfizee.fr) : séances et codes pour son serveur (secret partagé), visuels sur URL signée
   app.use("/souvenir/v1", express.json({ limit: "8kb" }), souvenirRouter);
+  // Galerie client (galerie.selfizee.fr, servie par le même projet) : même secret, fichiers sur URL signée
+  app.use("/souvenir/v1", express.json({ limit: "8kb" }), galeriesPubliquesRouter);
 
   // Page d'assistance des invités (page-assistance) : conversations sur une séance, pour son serveur (secret partagé)
   app.use("/assistance/v1", express.json({ limit: "8kb" }), assistanceInviteRouter);
@@ -193,6 +196,8 @@ export function creerApp() {
   // Page souvenir du lieu : entonnoir et contacts opt-in lieu (mêmes droits que la galerie)
   app.use("/api/lieux", souvenirLieuRouter);
   app.use("/api/medias", mediasRouter);
+  // Galerie client d'un événement : création, réglages, partage par e-mail (droit medias.galerie_partager)
+  app.use("/api/galeries", galeriesRouter);
   app.use("/api/tarifs", tarifsRouter);
   app.use("/api/commentaires", requirePerm("suivi.view"), commentairesRouter);
   app.use("/api/evenements", evenementsRouter);

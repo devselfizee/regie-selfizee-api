@@ -8,6 +8,8 @@ export const exemple = (nom: string) =>
 export async function viderBase() {
   await prisma.$transaction([
     prisma.auditLog.deleteMany(),
+    prisma.galerieEnvoi.deleteMany(),
+    prisma.galerieClient.deleteMany(),
     prisma.souvenirJournal.deleteMany(),
     prisma.souvenirLien.deleteMany(),
     prisma.souvenirInscription.deleteMany(),
