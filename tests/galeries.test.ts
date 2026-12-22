@@ -280,6 +280,7 @@ describe("galerie client : le visiteur (serveur de galerie.selfizee.fr)", () => 
     const vign = await request(app).get(chemin(photo.vignette)).buffer(true).expect(200);
     expect(vign.headers["content-type"]).toBe("image/jpeg");
     expect(vign.headers["x-robots-tag"]).toBe("noindex");
+    expect(vign.headers["access-control-allow-origin"]).toBe("*"); // partage de la photo depuis la page
     const ecran = await request(app).get(chemin(photo.ecran)).buffer(true).parse((res, cb) => { const b: Buffer[] = []; res.on("data", (c: Buffer) => b.push(c)); res.on("end", () => cb(null, Buffer.concat(b))); }).expect(200);
     expect((await sharp(ecran.body as Buffer).metadata()).width).toBe(1600);
 

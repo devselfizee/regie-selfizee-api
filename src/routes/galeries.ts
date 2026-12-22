@@ -277,10 +277,13 @@ function envoyerFichier(res: Response, chemin: string) {
 // GET /souvenir/v1/galeries/:cle/f/:uuid/:format?exp=&sig= — un fichier d'un événement de la Régie, lu par le navigateur :
 // v = vignette, e = grand format (photo à 1600 px, GIF et vidéo tels quels), t = fichier d'origine en pièce jointe.
 // Refusé (404) si l'URL est mal signée ou expirée, la galerie fermée, ou le média d'un autre événement.
+// Lisible par le script de la page (CORS) : le partage du téléphone envoie la photo elle-même. Sans risque de plus :
+// l'URL signée suffit déjà à lire le fichier.
 galeriesPubliquesRouter.get(
   "/galeries/:cle/f/:uuid/:format",
   asynchrone(async (req, res) => {
     verifierSignature(req);
+    res.setHeader("Access-Control-Allow-Origin", "*");
     const format = String(req.params.format);
     const uuid = uuidSchema.safeParse(req.params.uuid);
     const g = uuid.success && ["v", "e", "t"].includes(format) ? await prisma.galerieClient.findUnique({ where: { cle: String(req.params.cle) } }) : null;
