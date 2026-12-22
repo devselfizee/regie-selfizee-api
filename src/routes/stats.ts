@@ -14,7 +14,7 @@ import { userCan } from "../middleware/permissions.js";
 import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
 import { raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
 import { urlPhoto } from "../lib/photos.js";
-import { privatisationsParLieu, seriePrivatisations, totauxPrivatisations } from "../stats/privatisations.js";
+import { privatisationsOffertes, privatisationsParLieu, seriePrivatisations, totauxPrivatisations } from "../stats/privatisations.js";
 
 /** Filtres de la requête, restreints au périmètre de l'utilisateur (ses lieux pour un commercial). */
 export function filtresAutorises(req: UtilisateurRequest): Filtres {
@@ -141,7 +141,7 @@ async function serie(f: Filtres, gran: keyof typeof GRANULARITES, decalageAns = 
       return {
         periode,
         ...v,
-        ...(p ? { privatisationTtcCents: p.caTtcCents, privatisationHtCents: p.caHtCents, nbPrivatisations: p.nb } : {}),
+        ...(p ? { privatisationTtcCents: p.caTtcCents, privatisationHtCents: p.caHtCents, nbPrivatisations: p.nb, nbPrivatisationsOffertes: p.nbOffertes } : {}),
       };
     });
 }
@@ -447,10 +447,11 @@ statsRouter.get(
     const gran = granularite.parse(req.query.granularite);
     const { n1 } = periodesComparaison(f);
 
-    const [kpi, s, sN1, cl, p, commissions, heures, dernieres, recap] = await Promise.all([
+    const [kpi, s, sN1, offertes, cl, p, commissions, heures, dernieres, recap] = await Promise.all([
       comparaisons(f),
       serie(f, gran),
       serie({ ...f, ...n1 }, gran, 1),
+      privatisationsOffertes(f),
       classement(f),
       parc(f),
       (await userCan(req, "ventes.marges_view")) ? commissionsPeriode(f) : Promise.resolve(null),
@@ -468,6 +469,8 @@ statsRouter.get(
       kpis: kpi,
       serie: s,
       serieN1: sN1,
+      // Offertes : à 0 €, invisibles dans la série ; le graphique en fait des bandes
+      privatisationsOffertes: offertes,
       classement: cl,
       parc: perimetreLieux(req.utilisateur) ? { ...p, bornesNonAffectees: 0 } : p,
       commissions,
@@ -595,6 +598,8 @@ statsRouter.get(
       granularite: gran,
       kpis: kpi,
       serie: s,
+      // Offertes : à 0 €, invisibles dans la série ; le graphique en fait des bandes
+      privatisationsOffertes: await privatisationsOffertes(f),
       interventions: interventions.map((i) => ({
         jour: ymd(new Date(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Paris" }).format(i.date) + "T00:00:00Z")),
         motif: i.motif,
