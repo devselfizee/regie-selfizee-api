@@ -128,7 +128,7 @@ const GROUPES: Groupe[] = [
       {
         key: "medias.galerie_partager",
         label: "Créer et partager la galerie client d'un événement",
-        description: "Lien et code d'accès de la galerie publique (galerie.selfizee.fr), date de fin, désactivation, envoi par e-mail. Sur les lieux de son périmètre.",
+        description: "Lien et code d'accès de la galerie publique, date de fin, désactivation, envoi par e-mail. Sur les lieux de son périmètre.",
       },
       { key: "souvenir.contacts_view", label: "Voir et exporter les contacts laissés par les invités (page souvenir)", description: "Données personnelles : e-mails des invités." },
       {
@@ -204,7 +204,7 @@ const GROUPES: Groupe[] = [
 ];
 
 export function buildPermissionsSchema() {
-  return { app: APP_KEY, label: "Régie Selfizee", version: 14, groups: GROUPES };
+  return { app: APP_KEY, label: "Régie Selfizee", version: 15, groups: GROUPES };
 }
 
 /**
