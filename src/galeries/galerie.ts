@@ -22,8 +22,11 @@ export const PAR_PAGE_GALERIE = 48;
 export const PREAVIS_FIN_JOURS = 7;
 const JOUR_MS = 86_400_000;
 
-/** Adresse publique de la galerie (GALERIE_URL, https://galerie.selfizee.fr par défaut). */
-export const adresseGalerie = () => (process.env.GALERIE_URL?.trim() || "https://galerie.selfizee.fr").replace(/\/+$/, "");
+/**
+ * Adresse publique de la galerie (GALERIE_URL). Par défaut galerie-dev.selfizee.fr, pour le moment (décision du
+ * 22/12/2026) : galerie.selfizee.fr ensuite, quand son DNS et son certificat seront en place.
+ */
+export const adresseGalerie = () => (process.env.GALERIE_URL?.trim() || "https://galerie-dev.selfizee.fr").replace(/\/+$/, "");
 export const lienGalerie = (cle: string) => `${adresseGalerie()}/g/${cle}`;
 
 export const nouvelleCle = () => randomBytes(16).toString("base64url");

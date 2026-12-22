@@ -132,7 +132,7 @@ describe("galerie client : la Régie", () => {
     const { g, cle } = await creer();
     expect(cle).toMatch(/^[A-Za-z0-9_-]{22}$/);
     expect(g).toMatchObject({
-      lien: `https://galerie.selfizee.fr/g/${cle}`, active: true, ouverte: true, finLe: null, visites: 0, telechargements: 0, envois: [],
+      lien: `https://galerie-dev.selfizee.fr/g/${cle}`, active: true, ouverte: true, finLe: null, visites: 0, telechargements: 0, envois: [],
       sujet: "Vos photos : Soirée de Noël 2026",
     });
     expect(g.code).toMatch(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);

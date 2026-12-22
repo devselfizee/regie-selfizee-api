@@ -1,5 +1,9 @@
 # Galerie client d'un événement (galerie.selfizee.fr)
 
+> **Adresse pour le moment : `galerie-dev.selfizee.fr`** (décision du 22/12/2026), par défaut de `GALERIE_URL`.
+> `galerie.selfizee.fr` ensuite : DNS, certificat, puis `GALERIE_URL=https://galerie.selfizee.fr` sur l'API. La page
+> n'a rien à changer : elle reconnaît les adresses `galerie.…` et `galerie-<nom>.…` (proxy.ts).
+
 Demande du 22/12/2026. Maquette validée : `maquettes/galerie-client-v1.html` (dossier de travail, hors dépôt).
 
 Une galerie publique par événement : toutes les photos et vidéos de l'événement, payées ou non, pour l'organisateur et
@@ -8,10 +12,10 @@ L'admin ou le commercial la crée depuis la Régie, puis la partage par e-mail (
 
 ## Accès
 
-- **Lien** : `https://galerie.selfizee.fr/g/<clé>`. La clé fait 22 caractères base64url (128 bits) : impossible à deviner.
+- **Lien** : `https://galerie-dev.selfizee.fr/g/<clé>` (adresse donnée par `GALERIE_URL`). La clé fait 22 caractères base64url (128 bits) : impossible à deviner.
   C'est le lien envoyé par e-mail ; il ouvre la galerie directement.
 - **Code d'accès** : 8 caractères, affiché `K7PX-2M9Q`, sans 0, O, 1, I ni L. Pour qui tape l'adresse
-  `galerie.selfizee.fr` sans le lien. Saisie tolérante : minuscules, espaces et tiret acceptés.
+  de la galerie sans le lien. Saisie tolérante : minuscules, espaces et tiret acceptés.
 - **Pas le code de l'événement** : R + 3 caractères, il est imprimé dans le QR de chaque tirage ; il ouvrirait la
   galerie entière à n'importe quel invité, et se devine en quelques milliers d'essais.
 - Depuis la Régie : nouveau lien et nouveau code (les anciens ne marchent plus), date de fin facultative, désactivation.
@@ -99,10 +103,10 @@ créneau, séances de test retirées. Les URLs sont celles de Booth, publiques. 
 dans l'ordre de Booth ; `total` est celui de Booth (séances de test comprises). Téléchargement des fichiers de Booth
 depuis la galerie : à voir avec Booth (lot 4).
 
-## À faire côté page (lot 3, dépôt page-souvenir)
+## Côté page (lot 3, dépôt page-souvenir, fait le 22/12/2026)
 
-- Routage par hôte : `galerie.selfizee.fr` → accueil avec saisie du code, `/g/<clé>` → galerie.
+- Routage par hôte : `galerie.*` ou `galerie-<nom>.*` (galerie-dev.selfizee.fr pour le moment) → accueil avec saisie du code, `/g/<clé>` → galerie.
 - Thème sombre par défaut, thème clair au choix du visiteur.
 - Bandeau « Disponible jusqu'au … » quand `finLe` n'est pas nul.
 - Grande photo : glisser, flèches, Télécharger, Partager, Diaporama ; « Retirer cette photo » → parcours RGPD existant.
-- Pas de nom de domaine sans enregistrement DNS et certificat pour `galerie.selfizee.fr`.
+- Pas de nom de domaine sans enregistrement DNS et certificat pour `galerie-dev.selfizee.fr` (puis `galerie.selfizee.fr`).
