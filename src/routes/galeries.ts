@@ -300,7 +300,7 @@ function envoyerFichier(res: Response, chemin: string) {
 // GET /souvenir/v1/galeries/f/:id/:uuid/:format?exp=&sig= — un fichier d'un événement de la Régie, lu par le navigateur :
 // v = vignette, e = grand format (photo à 1600 px, GIF et vidéo tels quels), t = fichier d'origine en pièce jointe.
 // Refusé (404) si l'URL est mal signée ou expirée, la galerie fermée, ou le média d'un autre événement.
-// Lisible par le script de la page (CORS) : le partage du téléphone envoie la photo elle-même. Sans risque de plus :
+// Lisible par le script de la page (CORS ; Partager n'envoie plus que le lien depuis le 22/12). Sans risque de plus :
 // l'URL signée suffit déjà à lire le fichier. Galerie désignée par son numéro, jamais sa clé (galeries/galerie.ts).
 galeriesPubliquesRouter.get(
   "/galeries/f/:id/:uuid/:format",

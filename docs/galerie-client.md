@@ -110,7 +110,9 @@ renouvelé, média effacé), `410 GALERIE_INDISPONIBLE` galerie fermée, `502 BO
 Lus par le navigateur. `v` vignette, `e` grand format, `t` téléchargement (compte un téléchargement ; les morceaux
 suivants d'une même lecture, en `Range`, ne comptent pas). `404` si l'URL est mal signée ou expirée, la galerie
 fermée, ou le média d'un autre événement. Cache privé jusqu'à l'expiration de l'URL, `noindex`, `no-referrer`.
-Lisibles par le script de la page (`Access-Control-Allow-Origin: *`) : le partage du téléphone envoie la photo elle-même.
+Lisibles par le script de la page (`Access-Control-Allow-Origin: *`). Depuis le 22/12, Partager envoie toujours le lien
+de la photo seule, jamais le fichier (la photo partagée en fichier n'arrivait pas par Gmail sur téléphone) ; l'aperçu
+du lien (og:image de `/photo/<jeton>`) montre la photo.
 
 ### Événements booth (lot 4, 22/12/2026)
 
