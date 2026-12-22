@@ -8,7 +8,8 @@ import { prisma } from "../src/lib/prisma.js";
 import { ecrireBuffer } from "../src/lib/stockage.js";
 import { initialiserReferentiel } from "../src/referentiel/initial.js";
 import { signature } from "../src/souvenir/jeton.js";
-import { codeAffiche, finAnnoncee, galerieOuverte, normaliserCodeGalerie, nouveauCode } from "../src/galeries/galerie.js";
+import { cheminBooth, codeAffiche, jetonPhoto, finAnnoncee, galerieOuverte, normaliserCodeGalerie, nouveauCode } from "../src/galeries/galerie.js";
+import { oublierListesBooth } from "../src/lib/photosBooth.js";
 import { viderBase } from "./aide.js";
 
 // Galerie client d'un événement (galerie.selfizee.fr, docs/galerie-client.md) : création et partage depuis la Régie,
@@ -225,14 +226,15 @@ describe("galerie client : le visiteur (serveur de galerie.selfizee.fr)", () => 
     await request(app).get(`/souvenir/v1/galeries/${cle}`).expect(401);
     const r = (await serveur.get(`/souvenir/v1/galeries/${cle}`).expect(200)).body;
     expect(r).toMatchObject({
-      galerie: { titre: "Soirée de Noël 2026", lieu: "Le Grand Salon", ville: "Bordeaux", booth: false, finLe: null },
+      galerie: { titre: "Soirée de Noël 2026", lieu: "Le Grand Salon", ville: "Bordeaux", code: "RAAB", booth: false, finLe: null },
       total: 4, page: 1, parPage: 48, compteurs: { photo: 2, video: 1, gif: 1 }, du: "2026-12-19", au: "2026-12-20",
     });
     expect(r.medias.map((m: { id: string }) => m.id)).toEqual([ids.multi2, ids.gif4, ids.video3, ids.photo1]);
     expect(r.medias.map((m: { type: string }) => m.type)).toEqual(["photo", "gif", "video", "photo"]);
     const videoM = r.medias[2];
     expect(videoM.vignette).toBeNull(); // la page montre la vidéo elle-même
-    expect(videoM.ecran).toMatch(new RegExp(`/souvenir/v1/galeries/${cle}/f/${ids.video3}/e\\?exp=\\d+&sig=`));
+    expect(videoM.ecran).toMatch(new RegExp(`/souvenir/v1/galeries/f/\\d+/${ids.video3}/e\\?exp=\\d+&sig=`));
+    expect(JSON.stringify(r.medias)).not.toContain(cle); // la clé de la galerie n'est dans aucune adresse de fichier
 
     const v = (await serveur.get(`/souvenir/v1/galeries/${cle}?type=video`).expect(200)).body;
     expect(v).toMatchObject({ total: 1, compteurs: { photo: 2, video: 1, gif: 1 } });
@@ -295,8 +297,9 @@ describe("galerie client : le visiteur (serveur de galerie.selfizee.fr)", () => 
 
     // Signature faussée, média d'un autre événement (même bien signé), test, galerie désactivée : 404
     await request(app).get(chemin(photo.ecran).replace(/sig=[^&]+/, "sig=faux")).expect(404);
+    const gid = (await prisma.galerieClient.findUniqueOrThrow({ where: { cle } })).id;
     const signe = (uuid: string) => {
-      const c = `/galeries/${cle}/f/${uuid}/e`;
+      const c = `/galeries/f/${gid}/${uuid}/e`;
       const { exp, sig } = signature(c, 60);
       return `/souvenir/v1${c}?exp=${exp}&sig=${sig}`;
     };
@@ -309,14 +312,65 @@ describe("galerie client : le visiteur (serveur de galerie.selfizee.fr)", () => 
   });
 });
 
+describe("galerie client : lien de partage d'une photo", () => {
+  const chemin = (u: string) => u.replace(/^https?:\/\/[^/]+/, "");
+
+  it("cette photo seule, sans la clé de la galerie ; refusé si faussé, d'un autre événement, après un nouveau lien ; 410 galerie fermée", async () => {
+    const { cle } = await creer();
+    const g = await prisma.galerieClient.findUniqueOrThrow({ where: { cle } });
+    const photo = (await serveur.get(`/souvenir/v1/galeries/${cle}`).expect(200)).body.medias.find((m: { id: string }) => m.id === ids.photo1);
+    expect(photo.partage).toMatch(/^[0-9a-z]+\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{22}$/);
+    expect(photo.partage).not.toContain(cle);
+
+    const p = (await serveur.get(`/souvenir/v1/galeries/photo/${photo.partage}`).expect(200)).body;
+    expect(p).toMatchObject({ galerie: { titre: "Soirée de Noël 2026" }, media: { id: ids.photo1, type: "photo", partage: photo.partage } });
+    expect(Object.keys(p.galerie).sort()).toEqual(["lieu", "titre", "ville"]);
+    expect(JSON.stringify(p)).not.toContain(cle);
+    await request(app).get(chemin(p.media.ecran)).expect(200); // ses fichiers s'ouvrent
+
+    const [n, id] = photo.partage.split(".");
+    await request(app).get(`/souvenir/v1/galeries/photo/${photo.partage}`).expect(401); // seul le serveur de la page
+    await serveur.get(`/souvenir/v1/galeries/photo/${n}.${id}.${"A".repeat(22)}`).expect(404);
+    await serveur.get(`/souvenir/v1/galeries/photo/${jetonPhoto(g, ids.b8)}`).expect(404); // bien signé, mais pas dans cet événement
+    await serveur.get(`/souvenir/v1/galeries/photo/n'importe-quoi`).expect(404);
+
+    // Nouveau lien dans la Régie : les photos partagées avant ne s'ouvrent plus
+    await admin.post(`${url()}/renouveler`).expect(200);
+    await serveur.get(`/souvenir/v1/galeries/photo/${photo.partage}`).expect(404);
+    const g2 = await prisma.galerieClient.findUniqueOrThrow({ where: { id: g.id } });
+    const jeton = jetonPhoto(g2, ids.photo1)!;
+    await serveur.get(`/souvenir/v1/galeries/photo/${jeton}`).expect(200);
+    await admin.patch(url()).send({ active: false }).expect(200);
+    await serveur.get(`/souvenir/v1/galeries/photo/${jeton}`).expect(410);
+  });
+});
+
 describe("galerie client : événement booth", () => {
   const env = { url: process.env.BOOTH_URL, jeton: process.env.BOOTH_API_TOKEN };
   let creneau: number;
+  /** Appels à la liste de Booth (les fichiers relayés ne sont pas comptés ici) */
   let appels: URL[];
+  let listeBooth: object[];
+  let jpeg: Buffer;
+  const videoBooth = Buffer.alloc(1000, 7);
+  const photoBooth = (uuid: string, date: string, type: string, url: string | null, vignette: string | null, test = false) =>
+    ({ uuid, borne: "S12", date_photo: date, type_media: type, url_photo: url, url_vignette: vignette, count_print: null, test });
+  /** Corps reçu en entier, en Buffer */
+  const binaire = (t: request.Test) =>
+    t.buffer(true).parse((res, cb) => {
+      const b: Buffer[] = [];
+      res.on("data", (c: Buffer) => b.push(c));
+      res.on("end", () => cb(null, Buffer.concat(b)));
+    });
+  const chemin = (u: string) => u.replace(/^https?:\/\/[^/]+/, "");
 
+  beforeAll(async () => {
+    jpeg = await sharp({ create: { width: 2400, height: 1600, channels: 3, background: "#c03" } }).jpeg().toBuffer();
+  });
   beforeEach(async () => {
     process.env.BOOTH_URL = "https://booth.exemple.fr";
     process.env.BOOTH_API_TOKEN = "secret-booth";
+    oublierListesBooth();
     const gamme = await prisma.gamme.findUniqueOrThrow({ where: { code: "SPHERIK" } });
     const borne = await prisma.borne.create({ data: { identifiant: "S12", gammeId: gamme.id } });
     await prisma.affectationBorne.create({ data: { borneId: borne.id, lieuId: lieuA, debut: new Date("2026-01-01T00:00:00Z") } });
@@ -324,21 +378,31 @@ describe("galerie client : événement booth", () => {
       await prisma.evenementBooth.create({ data: { lieuId: lieuA, code: "LIBM", nom: "Mariage Julie & Tom", dateDebut: new Date("2026-12-19"), dateFin: new Date("2026-12-20"), heureDebut: "18:00", heureFin: "04:00" } })
     ).id;
     appels = [];
+    listeBooth = [
+      photoBooth("c3d4".repeat(16), "2026-12-19 22:15:12", "photo", "https://cdn.exemple.fr/1.jpg", "https://cdn.exemple.fr/t1.jpg"),
+      photoBooth("d4e5".repeat(16), "2026-12-19 23:00:00", "video", "https://cdn.exemple.fr/2.mp4", "https://cdn.exemple.fr/t2.jpg"),
+      photoBooth("e5f6".repeat(16), "2026-12-19 23:10:00", "photo", "https://cdn.exemple.fr/3.jpg", null, true),
+    ];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (u: string) => {
-        appels.push(new URL(u));
-        return new Response(
-          JSON.stringify({
-            total: 3, page: 1, par_page: 48,
-            photos: [
-              { uuid: "c3d4".repeat(16), borne: "S12", date_photo: "2026-12-19 22:15:12", type_media: "photo", url_photo: "https://cdn.exemple.fr/1.jpg", url_vignette: "https://cdn.exemple.fr/t1.jpg", count_print: 1, test: false },
-              { uuid: "d4e5".repeat(16), borne: "S12", date_photo: "2026-12-19 23:00:00", type_media: "video", url_photo: "https://cdn.exemple.fr/2.mp4", url_vignette: "https://cdn.exemple.fr/t2.jpg", count_print: null, test: false },
-              { uuid: "e5f6".repeat(16), borne: "S12", date_photo: "2026-12-19 23:10:00", type_media: "photo", url_photo: "https://cdn.exemple.fr/3.jpg", url_vignette: null, count_print: null, test: true },
-            ],
-          }),
-          { status: 200 }
-        );
+      vi.fn(async (entree: string | URL, init?: RequestInit) => {
+        const u = new URL(String(entree));
+        if (u.pathname === "/api/regie/photos") {
+          appels.push(u);
+          const page = Number(u.searchParams.get("page"));
+          const parPage = Number(u.searchParams.get("par_page"));
+          const photos = listeBooth.slice((page - 1) * parPage, page * parPage);
+          return new Response(JSON.stringify({ total: listeBooth.length, page, par_page: parPage, photos }), { status: 200 });
+        }
+        if (u.href === "https://cdn.exemple.fr/1.jpg") return new Response(new Uint8Array(jpeg), { status: 200, headers: { "Content-Type": "image/jpeg", "Content-Length": String(jpeg.length) } });
+        if (u.href === "https://cdn.exemple.fr/2.mp4") {
+          const range = (init?.headers as Record<string, string> | undefined)?.Range;
+          const debut = range ? Number(/bytes=(\d+)-/.exec(range)![1]) : 0;
+          const enTetes: Record<string, string> = { "Content-Type": "video/mp4", "Content-Length": String(videoBooth.length - debut), "Accept-Ranges": "bytes" };
+          if (range) enTetes["Content-Range"] = `bytes ${debut}-${videoBooth.length - 1}/${videoBooth.length}`;
+          return new Response(new Uint8Array(videoBooth.subarray(debut)), { status: range ? 206 : 200, headers: enTetes });
+        }
+        return new Response("absent", { status: 404 });
       })
     );
   });
@@ -350,18 +414,89 @@ describe("galerie client : événement booth", () => {
     else process.env.BOOTH_API_TOKEN = env.jeton;
   });
 
-  it("créée depuis le créneau ; photos lues chez Booth sur la période du créneau, séances de test retirées", async () => {
+  const creerBooth = async () => {
     const g = (await alice.post(url(creneau, "booth")).expect(201)).body.galerie;
+    return { g, cle: g.lien.split("/g/")[1] as string };
+  };
+
+  it("créée depuis le créneau ; liste entière lue chez Booth sur la période du créneau, sans les séances de test ; tri, filtres, compteurs", async () => {
+    const { g, cle } = await creerBooth();
     expect(g.sujet).toBe("Vos photos : Mariage Julie & Tom");
     await en("bob@test.fr", DROIT).get(url(creneau, "booth")).expect(404);
-    const r = (await serveur.get(`/souvenir/v1/galeries/${g.lien.split("/g/")[1]}`).expect(200)).body;
-    expect(Object.fromEntries(appels[0].searchParams)).toMatchObject({ code: "LIBM", bornes: "S12", du: "2026-12-19 18:00:00", au: "2026-12-20 04:00:00" });
-    expect(r).toMatchObject({ galerie: { titre: "Mariage Julie & Tom", booth: true }, compteurs: null, du: "2026-12-19", au: "2026-12-20" });
-    expect(r.medias).toEqual([
-      { id: "c3d4".repeat(16), type: "photo", prisLe: "2026-12-19T21:15:12.000Z", vignette: "https://cdn.exemple.fr/t1.jpg", ecran: "https://cdn.exemple.fr/1.jpg", telechargement: "https://cdn.exemple.fr/1.jpg" },
-      { id: "d4e5".repeat(16), type: "video", prisLe: "2026-12-19T22:00:00.000Z", vignette: "https://cdn.exemple.fr/t2.jpg", ecran: "https://cdn.exemple.fr/2.mp4", telechargement: "https://cdn.exemple.fr/2.mp4" },
-    ]);
-    expect((await serveur.get(`/souvenir/v1/galeries/${g.lien.split("/g/")[1]}?type=video`).expect(200)).body.medias).toHaveLength(1);
+    const r = (await serveur.get(`/souvenir/v1/galeries/${cle}`).expect(200)).body;
+    expect(Object.fromEntries(appels[0].searchParams)).toMatchObject({ code: "LIBM", bornes: "S12", du: "2026-12-19 18:00:00", au: "2026-12-20 04:00:00", page: "1", par_page: "100" });
+    expect(r).toMatchObject({ galerie: { titre: "Mariage Julie & Tom", code: "LIBM", booth: true }, total: 2, compteurs: { photo: 1, video: 1, gif: 0 }, du: "2026-12-19", au: "2026-12-19" });
+    // Les plus récentes d'abord : la vidéo de 23 h, puis la photo de 22 h 15 (la séance de test de 23 h 10 est retirée)
+    expect(r.medias.map((m: { id: string; type: string }) => [m.id, m.type])).toEqual([["d4e5".repeat(16), "video"], ["c3d4".repeat(16), "photo"]]);
+    const [videoB, photoB] = r.medias;
+    expect(photoB).toMatchObject({ prisLe: "2026-12-19T21:15:12.000Z", vignette: "https://cdn.exemple.fr/t1.jpg" });
+    expect(photoB.ecran).toMatch(/\/souvenir\/v1\/galeries\/b\/\d+\/[A-Za-z0-9_-]+\/e\?exp=\d+&sig=/);
+    expect(photoB.telechargement).toMatch(/\/souvenir\/v1\/galeries\/b\/\d+\/[A-Za-z0-9_-]+\/t\?exp=\d+&sig=/);
+    expect(JSON.stringify(r.medias)).not.toContain(cle);
+    // Vidéo lue chez Booth, téléchargée par la Régie
+    expect(videoB).toMatchObject({ vignette: "https://cdn.exemple.fr/t2.jpg", ecran: "https://cdn.exemple.fr/2.mp4" });
+    expect(videoB.telechargement).toMatch(/\/b\/\d+\/[A-Za-z0-9_-]+\/t\?exp=/);
+    // Une photo booth se partage seule, elle aussi
+    const seule = (await serveur.get(`/souvenir/v1/galeries/photo/${photoB.partage}`).expect(200)).body;
+    expect(seule.media).toMatchObject({ id: "c3d4".repeat(16), type: "photo", vignette: "https://cdn.exemple.fr/t1.jpg" });
+    expect(seule.media.ecran).toContain("/souvenir/v1/galeries/b/");
+    expect(JSON.stringify(r)).not.toContain("secret-booth");
+
+    const ancien = (await serveur.get(`/souvenir/v1/galeries/${cle}?ordre=ancien`).expect(200)).body;
+    expect(ancien.medias.map((m: { type: string }) => m.type)).toEqual(["photo", "video"]);
+    const videos = (await serveur.get(`/souvenir/v1/galeries/${cle}?type=video`).expect(200)).body;
+    expect(videos).toMatchObject({ total: 1, compteurs: { photo: 1, video: 1, gif: 0 } });
+    expect(videos.medias).toHaveLength(1);
+    expect((await serveur.get(`/souvenir/v1/galeries/${cle}?type=gif`).expect(200)).body.total).toBe(0);
+    // Liste gardée 2 minutes : un seul appel à Booth pour ces quatre lectures
+    expect(appels).toHaveLength(1);
+  });
+
+  it("plus de 100 photos chez Booth : toutes ses pages lues, puis 48 par page ici", async () => {
+    const heure = (i: number) => `2026-12-19 ${String(18 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00`;
+    listeBooth = Array.from({ length: 230 }, (_, i) => photoBooth(i.toString(16).padStart(32, "0"), heure(i), "photo", `https://cdn.exemple.fr/${i}.jpg`, `https://cdn.exemple.fr/t${i}.jpg`));
+    const { cle } = await creerBooth();
+    const p5 = (await serveur.get(`/souvenir/v1/galeries/${cle}?page=5`).expect(200)).body;
+    expect(appels.map((u) => u.searchParams.get("page")).sort()).toEqual(["1", "2", "3"]);
+    expect(p5).toMatchObject({ total: 230, page: 5, parPage: 48, compteurs: { photo: 230, video: 0, gif: 0 } });
+    expect(p5.medias).toHaveLength(230 - 4 * 48);
+    expect(p5.medias.at(-1).id).toBe("0".repeat(32)); // la plus ancienne en dernier
+  });
+
+  it("fichiers relayés depuis Booth : photo réduite, pièce jointe comptée, vidéo par morceaux ; rien d'autre", async () => {
+    const { cle } = await creerBooth();
+    const [videoB, photoB] = (await serveur.get(`/souvenir/v1/galeries/${cle}`).expect(200)).body.medias;
+
+    const ecran = await binaire(request(app).get(chemin(photoB.ecran))).expect(200);
+    expect(ecran.headers["content-type"]).toBe("image/jpeg");
+    expect(ecran.headers["access-control-allow-origin"]).toBe("*"); // partage de la photo depuis le téléphone
+    expect((await sharp(ecran.body as Buffer).metadata()).width).toBe(1600);
+
+    const t = await binaire(request(app).get(chemin(photoB.telechargement))).expect(200);
+    expect(t.headers["content-disposition"]).toBe(`attachment; filename="selfizee-LIBM-2026_12_19_22_15_12.jpg"`);
+    expect((t.body as Buffer).equals(jpeg)).toBe(true);
+    const morceau = await binaire(request(app).get(chemin(videoB.telechargement)).set("Range", "bytes=100-")).expect(206);
+    expect(morceau.headers["content-range"]).toBe("bytes 100-999/1000");
+    expect(morceau.headers["content-disposition"]).toBe(`attachment; filename="selfizee-LIBM-2026_12_19_23_00_00.mp4"`);
+    expect((morceau.body as Buffer).length).toBe(900);
+    expect((await alice.get(url(creneau, "booth")).expect(200)).body.galerie.telechargements).toBe(1); // la suite n'est pas recomptée
+
+    // Signature faussée ; adresse changée dans le chemin ; vidéo demandée en grand format ; fichier plus chez Booth : 404
+    await request(app).get(chemin(photoB.ecran).replace(/sig=[^&]+/, "sig=faux")).expect(404);
+    const autre = Buffer.from(JSON.stringify({ u: "http://169.254.169.254/", d: null, v: false })).toString("base64url");
+    await request(app).get(chemin(photoB.telechargement).replace(/\/b\/(\d+)\/[A-Za-z0-9_-]+\//, `/b/$1/${autre}/`)).expect(404);
+    const gid = (await prisma.galerieClient.findUniqueOrThrow({ where: { cle } })).id;
+    const signe = (s: { u: string; d: string | null; v: boolean }, format: "e" | "t") => {
+      const c = cheminBooth(gid, s, format);
+      const { exp, sig } = signature(c, 60);
+      return `/souvenir/v1${c}?exp=${exp}&sig=${sig}`;
+    };
+    await request(app).get(signe({ u: "https://cdn.exemple.fr/2.mp4", d: null, v: true }, "e")).expect(404);
+    await request(app).get(signe({ u: "https://cdn.exemple.fr/absent.jpg", d: null, v: false }, "t")).expect(404);
+    await request(app).get(signe({ u: "https://cdn.exemple.fr/1.jpg", d: null, v: false }, "t")).expect(200);
+    // Galerie désactivée : plus rien
+    await alice.patch(url(creneau, "booth")).send({ active: false }).expect(200);
+    await request(app).get(chemin(photoB.ecran)).expect(404);
   });
 });
 

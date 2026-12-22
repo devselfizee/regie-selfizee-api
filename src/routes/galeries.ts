@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import type { ReadableStream as FluxWeb } from "node:stream/web";
 import { Router, type Response } from "express";
 import sharp from "sharp";
 import { z } from "zod";
@@ -15,8 +17,8 @@ import { expediteur } from "../souvenir/envois.js";
 import { mailGalerie, messageGalerie, sujetGalerie, type Pied } from "../souvenir/mails.js";
 import { entetes, serveurSouvenir, verifierSignature } from "./souvenir.js";
 import {
-  avecCleEtCode, cibleDe, cleValide, codeAffiche, evenementDe, finAnnoncee, finSaisie, galerieOuverte, lienGalerie, normaliserCodeGalerie, pageGalerie,
-  typeDe, visiblesDe, type EvenementGalerie, type Sorte,
+  avecCleEtCode, cibleDe, cleValide, codeAffiche, evenementDe, finAnnoncee, finSaisie, galerieOuverte, lienGalerie, lireJetonPhoto, lireSourceBooth,
+  normaliserCodeGalerie, pageGalerie, photoGalerie, typeDe, verifierJetonPhoto, visiblesDe, type EvenementGalerie, type Sorte,
 } from "../galeries/galerie.js";
 
 // Galerie client d'un événement (galerie.selfizee.fr, demande du 22/12/2026 ; contrat : docs/galerie-client.md).
@@ -232,6 +234,24 @@ galeriesPubliquesRouter.post(
   })
 );
 
+// GET /souvenir/v1/galeries/photo/:jeton — une photo partagée seule (page /photo/<jeton>) : l'événement et cette photo,
+// en URLs signées ; rien d'autre de la galerie, ni sa clé. 404 jeton faux ou photo plus là, 410 galerie fermée.
+galeriesPubliquesRouter.get(
+  "/galeries/photo/:jeton",
+  serveurSouvenir,
+  asynchrone(async (req, res) => {
+    const j = lireJetonPhoto(String(req.params.jeton));
+    const g = j ? await prisma.galerieClient.findUnique({ where: { id: j.galerieId } }) : null;
+    if (!j || !g || !verifierJetonPhoto(g, j)) throw new HttpError(404, "INTROUVABLE");
+    if (!galerieOuverte(g)) throw new HttpError(410, "GALERIE_INDISPONIBLE");
+    const ev = await evenementDe(g);
+    const media = ev && (await photoGalerie(g, ev, j.id, baseFichiers(req)));
+    if (!ev || !media) throw new HttpError(404, "INTROUVABLE");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ galerie: { titre: ev.titre, lieu: ev.lieu, ville: ev.ville }, media });
+  })
+);
+
 const pageSchema = z.object({
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   type: z.enum(["photo", "video", "gif"]).optional(),
@@ -248,7 +268,9 @@ galeriesPubliquesRouter.get(
     const page = await pageGalerie(g, ev, f, baseFichiers(req));
     res.setHeader("Cache-Control", "no-store");
     res.json({
-      galerie: { titre: ev.titre, lieu: ev.lieu, ville: ev.ville, booth: ev.sorte === "booth", finLe: finAnnoncee(g) },
+      // code : celui de l'événement (Régie R + 3 caractères, ou booth), montré dans la galerie seulement ; jamais avec
+      // une photo partagée seule (le code booth ouvre la galerie Booth)
+      galerie: { titre: ev.titre, lieu: ev.lieu, ville: ev.ville, code: ev.code, booth: ev.sorte === "booth", finLe: finAnnoncee(g) },
       ...page,
     });
   })
@@ -266,6 +288,7 @@ galeriesPubliquesRouter.post(
 );
 
 const uuidSchema = z.uuid();
+const idGalerieSchema = z.coerce.number().int().positive().max(2_147_483_647);
 
 /** Envoie un fichier du stockage (requêtes Range comprises : lecture des vidéos sur iPhone). */
 function envoyerFichier(res: Response, chemin: string) {
@@ -274,19 +297,20 @@ function envoyerFichier(res: Response, chemin: string) {
   });
 }
 
-// GET /souvenir/v1/galeries/:cle/f/:uuid/:format?exp=&sig= — un fichier d'un événement de la Régie, lu par le navigateur :
+// GET /souvenir/v1/galeries/f/:id/:uuid/:format?exp=&sig= — un fichier d'un événement de la Régie, lu par le navigateur :
 // v = vignette, e = grand format (photo à 1600 px, GIF et vidéo tels quels), t = fichier d'origine en pièce jointe.
 // Refusé (404) si l'URL est mal signée ou expirée, la galerie fermée, ou le média d'un autre événement.
 // Lisible par le script de la page (CORS) : le partage du téléphone envoie la photo elle-même. Sans risque de plus :
-// l'URL signée suffit déjà à lire le fichier.
+// l'URL signée suffit déjà à lire le fichier. Galerie désignée par son numéro, jamais sa clé (galeries/galerie.ts).
 galeriesPubliquesRouter.get(
-  "/galeries/:cle/f/:uuid/:format",
+  "/galeries/f/:id/:uuid/:format",
   asynchrone(async (req, res) => {
     verifierSignature(req);
     res.setHeader("Access-Control-Allow-Origin", "*");
     const format = String(req.params.format);
     const uuid = uuidSchema.safeParse(req.params.uuid);
-    const g = uuid.success && ["v", "e", "t"].includes(format) ? await prisma.galerieClient.findUnique({ where: { cle: String(req.params.cle) } }) : null;
+    const id = idGalerieSchema.safeParse(req.params.id);
+    const g = uuid.success && id.success && ["v", "e", "t"].includes(format) ? await prisma.galerieClient.findUnique({ where: { id: id.data } }) : null;
     if (!g || !galerieOuverte(g) || g.configEvenementId === null) throw new HttpError(404, "INTROUVABLE");
     const m = await prisma.media.findFirst({
       where: { uuid: uuid.data, ...visiblesDe(g.configEvenementId) },
@@ -319,5 +343,93 @@ galeriesPubliquesRouter.get(
     }
     entetes(res, "image/jpeg", req.query.exp);
     res.end(image);
+  })
+);
+
+// ─── Fichiers d'un événement booth, relayés depuis Booth ───
+
+/** En-têtes du fichier reçus de Booth en 15 s au plus */
+const DELAI_ENTETES_BOOTH_MS = 15_000;
+/** Photo lue en entier (pour la réduire) en 30 s au plus */
+const DELAI_PHOTO_BOOTH_MS = 30_000;
+const TAILLE_MAX_PHOTO_BOOTH = 50 * 1024 * 1024;
+const EXTENSIONS_CONNUES = new Set(["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov"]);
+const EXTENSION_DU_TYPE: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "video/mp4": "mp4", "video/quicktime": "mov" };
+const BOOTH_INDISPONIBLE = () => new HttpError(502, "BOOTH_INDISPONIBLE", "Booth ne répond pas : ce fichier ne peut pas être lu pour l'instant.");
+
+/**
+ * Le fichier chez Booth : adresse publique, sans aucun secret. Abandonné si le visiteur s'en va ; 404 si Booth ne l'a
+ * plus, 502 s'il ne répond pas. `range` : transmis tel quel (reprise d'un téléchargement, lecture d'une vidéo).
+ */
+async function depuisBooth(url: string, res: Response, o: { range?: string; delaiTotalMs?: number }) {
+  const visiteur = new AbortController();
+  res.on("close", () => visiteur.abort());
+  const entetesRecues = new AbortController();
+  const minuteur = setTimeout(() => entetesRecues.abort(), DELAI_ENTETES_BOOTH_MS);
+  const signaux = [visiteur.signal, entetesRecues.signal, ...(o.delaiTotalMs ? [AbortSignal.timeout(o.delaiTotalMs)] : [])];
+  let r: Awaited<ReturnType<typeof fetch>>;
+  try {
+    r = await fetch(url, { headers: o.range ? { Range: o.range } : {}, signal: AbortSignal.any(signaux) });
+  } catch {
+    throw BOOTH_INDISPONIBLE();
+  } finally {
+    clearTimeout(minuteur);
+  }
+  if (r.status === 404 || r.status === 410) throw new HttpError(404, "INTROUVABLE");
+  if (r.status !== 200 && r.status !== 206) throw BOOTH_INDISPONIBLE();
+  return r;
+}
+
+// GET /souvenir/v1/galeries/b/:id/:source/:format?exp=&sig= — un fichier d'un événement booth, relayé depuis Booth.
+// Son adresse chez Booth est dans le chemin signé (galeries/galerie.ts, cheminBooth) : la route ne relaie que ce que la
+// galerie a listé, jamais une adresse choisie par le visiteur. e = photo réduite à 1600 px ; t = fichier d'origine en
+// pièce jointe, compté comme téléchargement. Lisible par le script de la page (CORS), comme les fichiers de la Régie.
+// Les vignettes et la lecture des vidéos restent chez Booth.
+galeriesPubliquesRouter.get(
+  "/galeries/b/:id/:source/:format",
+  asynchrone(async (req, res) => {
+    verifierSignature(req);
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    const format = String(req.params.format);
+    const source = lireSourceBooth(String(req.params.source));
+    const id = idGalerieSchema.safeParse(req.params.id);
+    const permis = source && id.success && (format === "t" || (format === "e" && !source.v));
+    const g = permis ? await prisma.galerieClient.findUnique({ where: { id: id.data } }) : null;
+    if (!source || !g || !galerieOuverte(g) || g.evenementBoothId === null) throw new HttpError(404, "INTROUVABLE");
+
+    if (format === "e") {
+      const r = await depuisBooth(source.u, res, { delaiTotalMs: DELAI_PHOTO_BOOTH_MS });
+      if (Number(r.headers.get("content-length") ?? 0) > TAILLE_MAX_PHOTO_BOOTH) throw BOOTH_INDISPONIBLE();
+      let image: Buffer;
+      try {
+        const brut = Buffer.from(await r.arrayBuffer());
+        image = await sharp(brut).rotate().resize(COTE_WEB, COTE_WEB, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85, mozjpeg: true }).toBuffer();
+      } catch {
+        throw BOOTH_INDISPONIBLE();
+      }
+      entetes(res, "image/jpeg", req.query.exp);
+      return res.end(image);
+    }
+
+    const ev = await evenementDe(g);
+    const range = typeof req.headers.range === "string" ? req.headers.range : undefined;
+    const r = await depuisBooth(source.u, res, { range });
+    // Le début du fichier compte un téléchargement ; les morceaux suivants (Range) non
+    if (!range || /^bytes=0-/.test(range)) await prisma.galerieClient.update({ where: { id: g.id }, data: { telechargements: { increment: 1 } } });
+    const type = r.headers.get("content-type")?.split(";")[0].trim().toLowerCase() || (source.v ? "video/mp4" : "image/jpeg");
+    const extUrl = extensionDuChemin(new URL(source.u).pathname);
+    const ext = EXTENSIONS_CONNUES.has(extUrl) ? extUrl : (EXTENSION_DU_TYPE[type] ?? (source.v ? "mp4" : "jpg"));
+    const code = (ev?.code ?? "booth").replace(/[^A-Za-z0-9-]/g, "");
+    entetes(res, type, req.query.exp);
+    res.status(r.status);
+    for (const h of ["content-length", "content-range", "accept-ranges"]) {
+      const v = r.headers.get(h);
+      if (v) res.setHeader(h, v);
+    }
+    res.setHeader("Content-Disposition", `attachment; filename="selfizee-${code}-${source.d ?? "photo"}.${ext}"`);
+    if (!r.body) return res.end();
+    Readable.fromWeb(r.body as FluxWeb<Uint8Array>)
+      .on("error", () => res.destroy())
+      .pipe(res);
   })
 );

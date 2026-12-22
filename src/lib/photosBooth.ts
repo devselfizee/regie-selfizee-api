@@ -293,6 +293,46 @@ export async function listePhotosBooth(p: { code: string; bornes: string[]; du?:
   return corps.data;
 }
 
+/** Pages de 100 lues au plus pour la galerie client d'un événement booth (10 000 photos) */
+const PAGES_MAX_GALERIE = 100;
+/** Pages demandées à Booth en même temps */
+const APPELS_SIMULTANES = 4;
+/** Liste gardée 2 minutes : le visiteur qui défile, filtre ou trie ne relance pas toute la lecture */
+const CACHE_LISTE_MS = 2 * 60_000;
+const listesGardees = new Map<string, { expire: number; photos: Promise<z.infer<typeof photoBoothSchema>[]> }>();
+/** Oublie les listes gardées (tests) */
+export const oublierListesBooth = () => listesGardees.clear();
+
+/**
+ * Toutes les photos d'un code chez Booth sur une période et des bornes, dans l'ordre de Booth (date_photo décroissante,
+ * photos sans date en dernier), pour la galerie client : filtres par type, tri, compteurs et retrait des séances de
+ * test se font ensuite sur la liste entière, ce que la liste paginée de Booth ne permet pas. Première page, puis les
+ * suivantes par 4 ; gardée 2 minutes (une lecture partagée par les visiteurs simultanés). Booth en panne : 502, rien
+ * n'est gardé.
+ */
+export function toutesPhotosBooth(p: { code: string; bornes: string[]; du?: string; au?: string }) {
+  const cle = JSON.stringify([p.code, p.bornes, p.du ?? null, p.au ?? null]);
+  const maintenant = Date.now();
+  const gardee = listesGardees.get(cle);
+  if (gardee && gardee.expire > maintenant) return gardee.photos;
+  if (listesGardees.size > 200) for (const [k, v] of listesGardees) if (v.expire <= maintenant) listesGardees.delete(k);
+
+  const photos = (async () => {
+    const lire = (page: number) => listePhotosBooth({ ...p, page, parPage: PAR_PAGE_MAX_BOOTH });
+    const premiere = await lire(1);
+    const pages = Math.min(PAGES_MAX_GALERIE, Math.ceil(premiere.total / PAR_PAGE_MAX_BOOTH));
+    const suite: z.infer<typeof photoBoothSchema>[][] = [];
+    for (let debut = 2; debut <= pages; debut += APPELS_SIMULTANES) {
+      const lot = Array.from({ length: Math.min(APPELS_SIMULTANES, pages - debut + 1) }, (_, i) => lire(debut + i));
+      suite.push(...(await Promise.all(lot)).map((l) => l.photos));
+    }
+    return [premiere.photos, ...suite].flat();
+  })();
+  listesGardees.set(cle, { expire: maintenant + CACHE_LISTE_MS, photos });
+  photos.catch(() => listesGardees.delete(cle));
+  return photos;
+}
+
 /** Heure locale de Booth (« AAAA-MM-JJ HH:MM[:SS] », Paris) en instant ISO ; null si illisible */
 function instantDeBooth(s: string | null): string | null {
   const m = s ? /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s) : null;
@@ -336,6 +376,7 @@ export async function perimetreCreneauBooth(lieuId: number, c: CreneauBooth, f: 
 }
 
 /** Une photo de Booth telle que la Régie la montre (galerie interne et galerie client). */
+export type PhotoBooth = ReturnType<typeof photoDeBooth>;
 export const photoDeBooth = (p: z.infer<typeof photoBoothSchema>) => ({
   uuid: p.uuid,
   borne: p.borne,

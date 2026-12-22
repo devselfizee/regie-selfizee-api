@@ -1,10 +1,13 @@
-import { randomBytes, randomInt } from "node:crypto";
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { TZDate } from "@date-fns/tz";
+import { format } from "date-fns";
+import { z } from "zod";
 import { Prisma, type GalerieClient } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { HttpError } from "../lib/http.js";
-import { jourEtHeureLocaux } from "../lib/temps.js";
+import { FUSEAU_METIER, jourEtHeureLocaux } from "../lib/temps.js";
 import { EXTENSIONS_VIDEO, extensionDuChemin } from "../lib/stockage.js";
-import { listePhotosBooth, perimetreCreneauBooth, photoDeBooth } from "../lib/photosBooth.js";
+import { perimetreCreneauBooth, photoDeBooth, toutesPhotosBooth, type PhotoBooth } from "../lib/photosBooth.js";
 import { urlSignee } from "../souvenir/seance.js";
 
 // Galerie client d'un événement (galerie.selfizee.fr, demande du 22/12/2026 ; contrat : docs/galerie-client.md).
@@ -126,14 +129,16 @@ export interface MediaGalerie {
   ecran: string | null;
   /** Fichier d'origine, en pièce jointe (null : pas de téléchargement possible) */
   telechargement: string | null;
+  /** Jeton du lien de partage de cette photo seule (jetonPhoto) ; null : pas de lien possible */
+  partage: string | null;
 }
 
 export interface PageGalerie {
   total: number;
   page: number;
   parPage: number;
-  /** Nombre de médias par type, pour n'afficher que les filtres utiles ; null pour un événement booth (Booth ne les donne pas) */
-  compteurs: Record<TypeGalerie, number> | null;
+  /** Nombre de médias par type, pour n'afficher que les filtres utiles (booth : jamais de GIF) */
+  compteurs: Record<TypeGalerie, number>;
   /** Premier et dernier jour des prises de vue (heure de Paris) */
   du: string | null;
   au: string | null;
@@ -158,12 +163,135 @@ export function typeDe(m: { typeMedia: string; mediaChemin: string | null }): Ty
 /** Les médias visibles d'un événement de la Régie : reçus, hors séances de test, pas encore effacés. */
 export const visiblesDe = (configEvenementId: number): Prisma.MediaWhereInput => ({ configEvenementId, test: false, mediaStatut: "TELECHARGE", mediaChemin: { not: null } });
 
-/** Chemin signé d'un fichier de la galerie : v = vignette, e = grand format, t = téléchargement. */
-export const cheminFichier = (cle: string, uuid: string, format: "v" | "e" | "t") => `/galeries/${cle}/f/${uuid}/${format}`;
+/**
+ * Chemin signé d'un fichier de la galerie : v = vignette, e = grand format, t = téléchargement. Par le numéro de la
+ * galerie, jamais sa clé : une photo partagée seule ne doit pas donner la clé de toute la galerie (la signature suffit
+ * à ce que personne ne fabrique d'autre chemin).
+ */
+export const cheminFichier = (galerieId: number, uuid: string, format: "v" | "e" | "t") => `/galeries/f/${galerieId}/${uuid}/${format}`;
+
+/**
+ * Fichier d'un événement booth relayé par cette API : son adresse chez Booth, la date de prise de vue (heure de Paris,
+ * pour le nom du fichier téléchargé) et vidéo ou non. Écrit dans le chemin signé : la route ne relaie que ce que la
+ * galerie a elle-même listé.
+ */
+export interface SourceBooth {
+  u: string;
+  d: string | null;
+  v: boolean;
+}
+const sourceBoothSchema = z.object({ u: z.url({ protocol: /^https?$/ }).max(2000), d: z.string().regex(/^\d{4}(_\d{2}){5}$/).nullable(), v: z.boolean() });
+
+/** Chemin signé d'un fichier booth : e = photo réduite à 1600 px, t = fichier d'origine en pièce jointe. */
+export const cheminBooth = (galerieId: number, s: SourceBooth, format: "e" | "t") =>
+  `/galeries/b/${galerieId}/${Buffer.from(JSON.stringify(s)).toString("base64url")}/${format}`;
+
+// ─── Lien de partage d'une photo seule ───
+
+/**
+ * Jeton du lien de partage d'une photo (page /photo/<jeton>) : le numéro de la galerie, l'identifiant de la photo et
+ * une signature. Il montre cette photo seule, jamais le reste de la galerie, et ne contient pas sa clé. La signature
+ * dépend de la clé : « Nouveau lien » dans la Régie annule aussi les photos déjà partagées ; une galerie fermée ne les
+ * montre plus. null sans secret configuré, ou pour une photo booth sans identifiant chez Booth.
+ */
+const signaturePhoto = (g: { id: number; cle: string }, id: string, secret: string) =>
+  createHmac("sha256", secret).update(`photo-galerie\n${g.id}\n${g.cle}\n${id}`).digest("base64url").slice(0, 22);
+const ID_PARTAGEABLE = /^[0-9a-f]{8}(-?[0-9a-f]{4}){3}-?[0-9a-f]{12}([0-9a-f]{32})?$/i;
+const secretPartage = () => process.env.SOUVENIR_API_SECRET?.trim() ?? "";
+
+export function jetonPhoto(g: { id: number; cle: string }, id: string): string | null {
+  const secret = secretPartage();
+  return secret && ID_PARTAGEABLE.test(id) ? `${g.id.toString(36)}.${id}.${signaturePhoto(g, id, secret)}` : null;
+}
+
+/** Galerie et photo d'un jeton bien formé ; la signature se vérifie avec la clé de la galerie (verifierJetonPhoto). */
+export function lireJetonPhoto(jeton: string): { galerieId: number; id: string; sig: string } | null {
+  const m = /^([0-9a-z]{1,10})\.([0-9a-f-]{32,64})\.([A-Za-z0-9_-]{22})$/i.exec(jeton);
+  if (!m || !ID_PARTAGEABLE.test(m[2])) return null;
+  const galerieId = parseInt(m[1], 36);
+  return Number.isSafeInteger(galerieId) && galerieId > 0 ? { galerieId, id: m[2], sig: m[3] } : null;
+}
+
+export function verifierJetonPhoto(g: { id: number; cle: string }, j: { id: string; sig: string }): boolean {
+  const secret = secretPartage();
+  if (!secret) return false;
+  const attendu = Buffer.from(signaturePhoto(g, j.id, secret));
+  const recu = Buffer.from(j.sig);
+  return attendu.length === recu.length && timingSafeEqual(attendu, recu);
+}
+
+/** Le fichier booth d'un chemin ; null s'il est illisible (la signature a déjà été vérifiée). */
+export function lireSourceBooth(brut: string): SourceBooth | null {
+  try {
+    return sourceBoothSchema.parse(JSON.parse(Buffer.from(brut, "base64url").toString("utf8")));
+  } catch {
+    return null;
+  }
+}
+
+/** « 2026_12_19_22_15_12 » : l'heure de Paris d'une prise de vue, comme les noms des fichiers de la Régie. */
+const nomDate = (iso: string | null) => (iso ? format(new TZDate(Date.parse(iso), FUSEAU_METIER), "yyyy_MM_dd_HH_mm_ss") : null);
+const estHttp = (u: string | null): u is string => !!u && /^https?:\/\//i.test(u);
 
 /** Une page de médias. `base` : adresse publique de cette API, pour les URLs signées des fichiers de la Régie. */
+type GaleriePage = Pick<GalerieClient, "id" | "cle" | "configEvenementId" | "evenementBoothId">;
+
+const selectMedia = { uuid: true, typeMedia: true, mediaChemin: true, vignetteChemin: true, datePhoto: true } as const;
+type MediaRegie = Prisma.MediaGetPayload<{ select: typeof selectMedia }>;
+
+/** Un média de la Régie tel que la galerie le montre : fichiers en URLs signées, lien de partage. */
+const versMediaRegie = (g: GaleriePage, m: MediaRegie, base: string): MediaGalerie => ({
+  id: m.uuid,
+  type: typeDe(m),
+  prisLe: m.datePhoto?.toISOString() ?? null,
+  vignette: m.vignetteChemin ? urlSignee(base, cheminFichier(g.id, m.uuid, "v")) : null,
+  ecran: urlSignee(base, cheminFichier(g.id, m.uuid, "e")),
+  telechargement: urlSignee(base, cheminFichier(g.id, m.uuid, "t")),
+  partage: jetonPhoto(g, m.uuid),
+});
+
+type PhotoBoothGalerie = PhotoBooth & { id: string };
+
+/**
+ * Une photo de Booth telle que la galerie la montre. Vignette et vidéo à l'écran : adresses de Booth. Photo à l'écran
+ * et téléchargements : relayés par cette API (cheminBooth), pour le partage du fichier depuis le téléphone, une vraie
+ * pièce jointe et le compte des téléchargements.
+ */
+function versMediaBooth(g: GaleriePage, p: PhotoBoothGalerie, base: string): MediaGalerie {
+  const fichier = (format: "e" | "t") =>
+    estHttp(p.urlPhoto) ? urlSignee(base, cheminBooth(g.id, { u: p.urlPhoto, d: nomDate(p.datePhoto), v: p.video }, format)) : null;
+  return {
+    id: p.id,
+    type: p.video ? "video" : "photo",
+    prisLe: p.datePhoto,
+    vignette: p.urlVignette,
+    ecran: p.video ? p.urlPhoto : fichier("e"),
+    telechargement: fichier("t"),
+    partage: jetonPhoto(g, p.id),
+  };
+}
+
+/** Les photos d'un événement booth montrées dans la galerie : liste entière de Booth (gardée 2 minutes), sans les séances de test. */
+async function photosBoothGalerie(ev: EvenementGalerie): Promise<PhotoBoothGalerie[]> {
+  const b = await prisma.evenementBooth.findUniqueOrThrow({ where: { id: ev.id } });
+  const { du, au, bornes } = await perimetreCreneauBooth(ev.lieuId, b);
+  const brutes = bornes.length ? await toutesPhotosBooth({ code: b.code, bornes, du, au }) : [];
+  return brutes.map((p, i) => ({ ...photoDeBooth(p), id: p.uuid ?? `booth-${i}` })).filter((p) => !p.test && (p.urlPhoto || p.urlVignette));
+}
+
+/** Une photo de la galerie (lien de partage d'une photo seule) ; null si elle n'y est pas ou plus. */
+export async function photoGalerie(g: GaleriePage, ev: EvenementGalerie, id: string, base: string): Promise<MediaGalerie | null> {
+  if (ev.sorte === "evenement") {
+    if (!z.uuid().safeParse(id).success) return null;
+    const m = await prisma.media.findFirst({ where: { uuid: id, ...visiblesDe(ev.id) }, select: selectMedia });
+    return m && versMediaRegie(g, m, base);
+  }
+  const p = (await photosBoothGalerie(ev)).find((x) => x.id === id);
+  return p ? versMediaBooth(g, p, base) : null;
+}
+
 export async function pageGalerie(
-  g: Pick<GalerieClient, "cle" | "configEvenementId" | "evenementBoothId">,
+  g: GaleriePage,
   ev: EvenementGalerie,
   f: { page: number; type?: TypeGalerie; ordre: Ordre },
   base: string
@@ -178,7 +306,7 @@ export async function pageGalerie(
         orderBy: [{ datePhoto: { sort: sens, nulls: "last" } }, { id: sens }],
         skip: (f.page - 1) * PAR_PAGE_GALERIE,
         take: PAR_PAGE_GALERIE,
-        select: { uuid: true, typeMedia: true, mediaChemin: true, vignetteChemin: true, datePhoto: true },
+        select: selectMedia,
       }),
       prisma.media.count({ where }),
       prisma.media.count({ where: { AND: [visibles, FILTRES.photo] } }),
@@ -193,36 +321,31 @@ export async function pageGalerie(
       compteurs: { photo, video, gif },
       du: bornes._min.datePhoto ? jourParis(bornes._min.datePhoto) : null,
       au: bornes._max.datePhoto ? jourParis(bornes._max.datePhoto) : null,
-      medias: medias.map((m) => ({
-        id: m.uuid,
-        type: typeDe(m),
-        prisLe: m.datePhoto?.toISOString() ?? null,
-        vignette: m.vignetteChemin ? urlSignee(base, cheminFichier(g.cle, m.uuid, "v")) : null,
-        ecran: urlSignee(base, cheminFichier(g.cle, m.uuid, "e")),
-        telechargement: urlSignee(base, cheminFichier(g.cle, m.uuid, "t")),
-      })),
+      medias: medias.map((m) => versMediaRegie(g, m, base)),
     };
   }
 
-  // Événement booth : la liste vient de Booth, adresses publiques de Booth, dans l'ordre de Booth (lot 4 : tri et filtres)
-  const b = await prisma.evenementBooth.findUniqueOrThrow({ where: { id: ev.id } });
-  const { du, au, bornes } = await perimetreCreneauBooth(ev.lieuId, b);
-  const vide: PageGalerie = { total: 0, page: f.page, parPage: PAR_PAGE_GALERIE, compteurs: null, du: du?.slice(0, 10) ?? null, au: au?.slice(0, 10) ?? null, medias: [] };
-  if (!bornes.length || f.type === "gif") return vide;
-  const liste = await listePhotosBooth({ code: b.code, bornes, du, au, page: f.page, parPage: PAR_PAGE_GALERIE });
-  const photos = liste.photos.map(photoDeBooth).filter((p) => !p.test && (p.urlPhoto || p.urlVignette));
+  // Événement booth : la liste entière lue chez Booth (gardée 2 minutes) ; filtres, tri et compteurs faits ici
+  const visibles = await photosBoothGalerie(ev);
+  const typeBooth = (p: PhotoBooth): TypeGalerie => (p.video ? "video" : "photo");
+  const instant = (p: PhotoBooth) => (p.datePhoto ? Date.parse(p.datePhoto) : null);
+  // Par date de prise de vue, dans l'ordre choisi ; sans date en dernier (tri stable : l'ordre de Booth sinon)
+  const choisies = visibles
+    .filter((p) => !f.type || typeBooth(p) === f.type)
+    .sort((x, y) => {
+      const a = instant(x);
+      const b = instant(y);
+      if (a === null || b === null) return a === null ? (b === null ? 0 : 1) : -1;
+      return f.ordre === "recent" ? b - a : a - b;
+    });
+  const datees = visibles.map(instant).filter((t): t is number => t !== null);
   return {
-    ...vide,
-    total: liste.total,
-    medias: photos
-      .filter((p) => !f.type || (f.type === "video") === p.video)
-      .map((p, i) => ({
-        id: p.uuid ?? `booth-${f.page}-${i}`,
-        type: p.video ? "video" : "photo",
-        prisLe: p.datePhoto,
-        vignette: p.urlVignette,
-        ecran: p.urlPhoto,
-        telechargement: p.urlPhoto,
-      })),
+    total: choisies.length,
+    page: f.page,
+    parPage: PAR_PAGE_GALERIE,
+    compteurs: { photo: visibles.filter((p) => !p.video).length, video: visibles.filter((p) => p.video).length, gif: 0 },
+    du: datees.length ? jourParis(new Date(Math.min(...datees))) : null,
+    au: datees.length ? jourParis(new Date(Math.max(...datees))) : null,
+    medias: choisies.slice((f.page - 1) * PAR_PAGE_GALERIE, f.page * PAR_PAGE_GALERIE).map((p) => versMediaBooth(g, p, base)),
   };
 }

@@ -65,48 +65,80 @@ codes de séance : par exemple 10 essais par quart d'heure. L'API ajoute un gard
 
 ```json
 {
-  "galerie": { "titre": "Soirée de Noël 2026", "lieu": "Le Grand Salon", "ville": "Bordeaux", "booth": false, "finLe": null },
+  "galerie": { "titre": "Soirée de Noël 2026", "lieu": "Le Grand Salon", "ville": "Bordeaux", "code": "RAAB", "booth": false, "finLe": null },
   "total": 64, "page": 1, "parPage": 48,
   "compteurs": { "photo": 51, "video": 9, "gif": 4 },
   "du": "2026-12-19", "au": "2026-12-20",
   "medias": [
     { "id": "…", "type": "photo", "prisLe": "2026-12-20T00:47:00.000Z",
-      "vignette": "https://…?exp=…&sig=…", "ecran": "https://…", "telechargement": "https://…" }
+      "vignette": "https://…?exp=…&sig=…", "ecran": "https://…", "telechargement": "https://…",
+      "partage": "1a.3f2c…e9.Xk2…" }
   ]
 }
 ```
 
 - `titre` : nom de l'événement ; l'habituel d'un lieu, sans nom, prend le nom du lieu.
+- `code` : code de l'événement (Régie : R + 3 caractères ; booth : code Booth), affiché dans l'en-tête de la galerie.
+  Jamais renvoyé avec une photo partagée seule : le code booth ouvre la galerie Booth (myevent.selfizee.fr).
 - `finLe` : dernier jour, seulement s'il tombe dans les 7 jours ; sinon `null` (rien à afficher).
-- `compteurs` : pour n'afficher que les filtres utiles ; `null` pour un événement booth.
+- `compteurs` : pour n'afficher que les filtres utiles (événement booth : jamais de GIF).
 - Ordre par défaut : les plus récentes d'abord. 48 médias par page : la page charge la suite en défilant.
 - `vignette` : JPEG d'environ 480 px de large ; `null` pour une vidéo de la Régie (montrer la vidéo elle-même,
   `preload="metadata"`). `ecran` : photo réduite à 1600 px, GIF et vidéo tels quels ; les vidéos acceptent les
   requêtes `Range` (lecture sur iPhone). `telechargement` : le fichier d'origine, en pièce jointe.
 - URLs valables 6 heures : recharger la page de médias au-delà.
 - Médias montrés : ceux reçus de la borne, hors séances de test, pas encore effacés (90 jours ou demande RGPD).
+- `partage` : jeton du lien d'**une** photo (« Copier le lien », WhatsApp, e-mail) : la page l'ouvre sous `/photo/<jeton>`.
+  Numéro de la galerie, identifiant du média et signature (secret `SOUVENIR_API_SECRET`, clé de la galerie comprise) :
+  le jeton ne contient pas la clé de la galerie et ne mène qu'à cette photo. Il ne vaut plus rien quand la galerie est
+  fermée, quand son lien est renouvelé ou quand la photo est retirée. `null` si le média n'a pas d'identifiant stable.
+- Aucune URL de fichier ne contient la clé de la galerie (numéro de galerie à la place) : la personne qui reçoit une
+  photo ne peut pas remonter à la galerie entière.
 
 ### `POST /souvenir/v1/galeries/:cle/visite`
 
 Compte une visite (`204`). À envoyer une fois par visiteur et par jour (cookie de la page), pas à chaque page de médias.
 
-### Fichiers : `GET /souvenir/v1/galeries/:cle/f/:uuid/:format?exp=&sig=`
+### `GET /souvenir/v1/galeries/photo/:jeton`
+
+La photo partagée seule (page `/photo/<jeton>`) : `{ galerie: { titre, lieu, ville }, media }` (même forme qu'un média
+de la liste, URLs signées 6 heures), sans clé ni compteurs. `404` jeton faux ou photo plus là (autre événement, lien
+renouvelé, média effacé), `410 GALERIE_INDISPONIBLE` galerie fermée, `502 BOOTH_INDISPONIBLE`. `Cache-Control: no-store`.
+
+### Fichiers : `GET /souvenir/v1/galeries/f/:galerie/:uuid/:format?exp=&sig=`
 
 Lus par le navigateur. `v` vignette, `e` grand format, `t` téléchargement (compte un téléchargement ; les morceaux
 suivants d'une même lecture, en `Range`, ne comptent pas). `404` si l'URL est mal signée ou expirée, la galerie
 fermée, ou le média d'un autre événement. Cache privé jusqu'à l'expiration de l'URL, `noindex`, `no-referrer`.
+Lisibles par le script de la page (`Access-Control-Allow-Origin: *`) : le partage du téléphone envoie la photo elle-même.
 
-### Événements booth
+### Événements booth (lot 4, 22/12/2026)
 
-La liste vient de Booth (`/api/regie/photos`, secret `BOOTH_API_TOKEN`, côté API seulement) : période et bornes du
-créneau, séances de test retirées. Les URLs sont celles de Booth, publiques. Pas de compteurs par type ni de GIF ; tri
-dans l'ordre de Booth ; `total` est celui de Booth (séances de test comprises). Téléchargement des fichiers de Booth
-depuis la galerie : à voir avec Booth (lot 4).
+- **Liste** : lue chez Booth (`/api/regie/photos`, secret `BOOTH_API_TOKEN`, côté API seulement) sur la période et les
+  bornes du créneau, **en entier** (pages de 100, 4 appels à la fois, 10 000 photos au plus), puis gardée 2 minutes :
+  le visiteur qui défile, filtre ou trie ne relance pas la lecture. Séances de test retirées ; filtres, tri par date
+  de prise de vue (sans date en dernier), `total` et `compteurs` faits par l'API. Pas de GIF chez Booth.
+- **Fichiers** : vignettes et lecture des vidéos à l'écran : adresses publiques de Booth. Photo à l'écran (réduite à
+  1600 px) et téléchargements (photo et vidéo) : relayés par l'API, ci-dessous.
+
+#### `GET /souvenir/v1/galeries/b/:galerie/:source/:format?exp=&sig=`
+
+`source` : l'adresse du fichier chez Booth, la date de prise de vue et vidéo ou non, en JSON base64url, **dans le
+chemin signé** : la route ne relaie que ce que la galerie a listé, jamais une adresse choisie par le visiteur. Rien
+n'est envoyé à Booth que l'adresse publique du fichier (pas de secret). `e` : photo réduite à 1600 px (pas de vidéo) ;
+`t` : fichier d'origine en pièce jointe, `selfizee-<code>-<AAAA_MM_JJ_HH_MM_SS>.<ext>`, compté comme téléchargement
+(`Range` transmis à Booth ; la suite d'une même lecture ne compte pas). `404` : URL mal signée ou expirée, galerie
+fermée, fichier plus chez Booth ; `502 BOOTH_INDISPONIBLE` : Booth ne répond pas. Même CORS et même cache que les
+fichiers de la Régie.
 
 ## Côté page (lot 3, dépôt page-souvenir, fait le 22/12/2026)
 
-- Routage par hôte : `galerie.*` ou `galerie-<nom>.*` (galerie-dev.selfizee.fr pour le moment) → accueil avec saisie du code, `/g/<clé>` → galerie.
+- Routage par hôte : `galerie.*` ou `galerie-<nom>.*` (galerie-dev.selfizee.fr pour le moment) → accueil avec saisie du code, `/g/<clé>` → galerie,
+  `/photo/<jeton>` → photo partagée seule (sans lien vers la galerie). Sur cette adresse, les autres pages (« Mes
+  photos », séances…) renvoient à souvenir.selfizee.fr (adresse des QR des tirages), lien « Mes photos » compris.
 - Thème sombre par défaut, thème clair au choix du visiteur.
 - Bandeau « Disponible jusqu'au … » quand `finLe` n'est pas nul.
-- Grande photo : glisser, flèches, Télécharger, Partager, Diaporama ; « Retirer cette photo » → parcours RGPD existant.
+- Grande photo : glisser, flèches, Télécharger, Partager (lien `/photo/<jeton>`), Diaporama. Pas de lien « Retirer
+  cette photo » pour le moment (retiré le 22/12 : rien dans la Régie pour traiter la demande) ; contact sur « Vie privée ».
+- Sur téléphone, un seul bouton de langue (drapeau en cours) qui ouvre la liste des trois.
 - Pas de nom de domaine sans enregistrement DNS et certificat pour `galerie-dev.selfizee.fr` (puis `galerie.selfizee.fr`).
