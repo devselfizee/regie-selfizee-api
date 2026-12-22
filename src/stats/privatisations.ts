@@ -56,6 +56,23 @@ export async function seriePrivatisations(f: Filtres, troncature: string, decala
   return parPeriode;
 }
 
+export type PrivatisationOfferte = { id: number; lieuId: number; lieu: string; libelle: string; du: string; au: string };
+
+/**
+ * Privatisations offertes qui touchent la période, de leur début à leur fin (demande du 22/12/2026). À 0 €, leur barre
+ * ne se voit pas sur la courbe : le graphique les dessine en bande, comme les vacances. Mêmes filtres que les autres
+ * chiffres des privatisations.
+ */
+export async function privatisationsOffertes(f: Filtres): Promise<PrivatisationOfferte[]> {
+  if (!privatisationsComptees(f)) return [];
+  const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
+    SELECT p.id, p.libelle, p.debut, p.fin, l.id lieu_id, l.enseigne
+    FROM privatisations p JOIN lieux l ON l.id = p.lieu_id
+    WHERE ${et([Prisma.sql`p.offerte`, Prisma.sql`p.debut <= ${ymd(f.au)}::date AND p.fin >= ${ymd(f.du)}::date`, ...conditionsLieu(f)])}
+    ORDER BY p.debut, p.id`;
+  return rows.map((r) => ({ id: n(r.id), lieuId: n(r.lieu_id), lieu: String(r.enseigne ?? ""), libelle: String(r.libelle ?? ""), du: ymd(r.debut as Date), au: ymd(r.fin as Date) }));
+}
+
 /** Par lieu, pour le classement. */
 export async function privatisationsParLieu(f: Filtres) {
   const parLieu = new Map<number, TotauxPrivatisations>();
