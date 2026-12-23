@@ -46,6 +46,22 @@ describe("config.json d'un événement régie", () => {
     expect(c.game.prizes).toEqual([{ kind: "free", weight: 5 }, { kind: "pct50", weight: 10 }, { kind: "pct30", weight: 35 }, { kind: "none", weight: 50 }]);
   });
 
+  it("envoi par e-mail à la borne : coupé par défaut, puis activé avant ou après le paiement", () => {
+    expect(generer(laRuche()).userSettings).toMatchObject({ emailDelivery: false, emailDeliveryStep: "afterPayment" });
+    const r = laRuche();
+    r.tarifs.envoiMail = { actif: true, moment: "avant", sujet: null, message: null };
+    expect(generer(r).userSettings).toMatchObject({ emailDelivery: true, emailDeliveryStep: "beforePayment" });
+  });
+
+  it("une fiche enregistrée avant le réglage d'envoi par e-mail se relit, envoi coupé", () => {
+    const { envoiMail: _retire, ...tarifs } = laRuche().tarifs;
+    const relue = reglagesSchema.parse({ ...laRuche(), tarifs });
+    expect(relue.tarifs.envoiMail).toEqual({ actif: false, moment: "apres", sujet: null, message: null });
+    // Sujet et message vides : le texte habituel du mail
+    const saisie = reglagesSchema.parse({ ...laRuche(), tarifs: { ...tarifs, envoiMail: { actif: true, moment: "avant", sujet: "  ", message: " Merci d'être venus ! " } } });
+    expect(saisie.tarifs.envoiMail).toEqual({ actif: true, moment: "avant", sujet: null, message: "Merci d'être venus !" });
+  });
+
   it("suit l'ordre des gabarits choisis et les formats mis en avant", () => {
     const r = laRuche();
     r.gabarits = { choisis: [{ id: "carte", gabarit: "carte" }, { id: "pola", gabarit: "pola" }], accueil: ["carte"] };

@@ -539,4 +539,19 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
     expect(m.texte).not.toContain("TikTok");
     expect(m.html).toMatch(/<a href="https:\/\/p\.test\/p\/X"[^>]*><img src="https:\/\/api\.test\/f\/1\?l=500"/);
   });
+
+  it("livraison : sujet et message propres à l'événement, {{lieu}} remplacé, message échappé ; vides : le texte habituel", () => {
+    const base = {
+      lieu: "Bar", ville: "", date: new Date("2026-10-19T21:42:00Z"), page: "https://p.test/p/X", instagram: "https://i.test", facebook: "https://f.test",
+      hashtag: "@selfizee", avecGif: false, pied: { logo: "https://p.test/selfizee.png", viePrivee: "https://p.test/vie-privee", raison: "r" },
+    };
+    const m = mailLivraison({ ...base, sujet: "Merci d'être venu à {{lieu}}\n!", message: "Belle soirée à {{ lieu }} <3\nÀ bientôt." });
+    expect(m.sujet).toBe("Merci d'être venu à Bar !");
+    expect(m.html).toContain("Belle soirée à Bar &lt;3<br>À bientôt.");
+    expect(m.texte).toContain("Belle soirée à Bar <3\nÀ bientôt.");
+    expect(m.html).toContain("Ta photo est en pièce jointe.");
+    const habituel = mailLivraison({ ...base, sujet: " ", message: null });
+    expect(habituel.sujet).toBe("Ta photo de Bar est là");
+    expect(habituel.html).toBe(mailLivraison(base).html);
+  });
 });

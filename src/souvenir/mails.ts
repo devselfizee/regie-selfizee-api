@@ -116,8 +116,14 @@ export interface DonneesLivraison {
   /** Texte du bloc partage (@selfizee par défaut) */
   hashtag: string;
   avecGif: boolean;
+  /** Sujet et message propres à l'événement (fiche événement › À la borne) ; absents : le texte habituel. `{{lieu}}` = nom du lieu */
+  sujet?: string | null;
+  message?: string | null;
   pied: Pied;
 }
+
+/** `{{lieu}}` d'un texte saisi sur la fiche événement → le nom du lieu. */
+const avecLieu = (texte: string, lieu: string) => texte.replace(/\{\{\s*lieu\s*\}\}/gi, () => lieu);
 
 export function mailLivraison(d: DonneesLivraison): MailPret {
   const lieu = h(d.lieu);
@@ -125,6 +131,8 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
   const pj = d.avecGif ? "Ta photo et ton GIF sont en pièces jointes. Mets-les partout." : "Ta photo est en pièce jointe. Mets-la partout.";
   // Une séance, une photo : tout au singulier (retour du 04/12 : « Tes photos… » ne collait pas)
   const reste = d.avecGif ? "Ta photo et ton GIF restent" : "Ta photo reste";
+  const message = d.message?.trim() ? avecLieu(d.message.trim(), d.lieu) : null;
+  const sujet = d.sujet?.trim() ? avecLieu(d.sujet.trim(), d.lieu).replace(/[\r\n]+/g, " ") : null;
   const lignes = [
     titre("Ta photo<br>est là."),
     ligne(`${h(lieuEtVille(d.lieu, d.ville))} · ${jourMois(d.date)} · ${heure(d.date)}`, `padding:0 0 24px;${ARIAL}font-size:16px;line-height:1.4;color:#f7f1ff;`),
@@ -136,6 +144,7 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
     </td></tr></table>
   </td></tr>`
       : "",
+    message ? ligne(h(message).replace(/\r?\n/g, "<br>"), `padding:0 0 22px;${ARIAL}font-size:15px;line-height:1.55;color:#f7f1ff;`) : "",
     ligne(pj, `padding:0 0 6px;${ARIAL}font-size:15px;font-weight:bold;color:#f7f1ff;`),
     ligne(
       `${reste} 90 jours sur <a href="${h(d.page)}" style="color:#ffe14d;font-weight:bold;">ta page</a>.` +
@@ -173,6 +182,7 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
     "TES PHOTOS SONT LÀ.",
     `${lieuEtVille(d.lieu, d.ville)} · ${jourMois(d.date)} · ${heure(d.date)}`,
     "",
+    ...(message ? [message, ""] : []),
     d.avecGif ? "Ta photo et ton GIF sont en pièces jointes." : "Ta photo est en pièce jointe.",
     `${reste} 90 jours sur ta page : ${d.page}`,
     ...(d.codeSeance ? [`Ton code, si tu n'as plus le lien : ${d.codeSeance}`, "", `Réimprime ta photo pour un pote : sur l'écran d'accueil de la borne, appuie sur Réimprimer et tape ton code ${d.codeSeance}.`] : []),
@@ -183,7 +193,7 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
     ...piedTexte(d.pied),
   ].join("\n");
   return {
-    sujet: `Ta photo de ${d.lieu} est là`,
+    sujet: sujet ?? `Ta photo de ${d.lieu} est là`,
     html: gabarit(
       d.avecGif ? "Ta photo et ton GIF en pièces jointes, et sur ta page pendant 90 jours." : "Ta photo en pièce jointe, et sur ta page pendant 90 jours.",
       lignes.filter(Boolean).join("\n"),
