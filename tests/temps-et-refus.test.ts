@@ -87,3 +87,21 @@ describe("vente : cause_refus", () => {
     expect(completer({ ...ligne, causeRefus: "banque_injoignable" }, c, null)).toEqual({});
   });
 });
+
+describe("temps au terminal d'un passage", () => {
+  it("calcule l'exemple de la demande : 7 s de présentation, 5 s de traitement, 2,35 s d'enregistrement", async () => {
+    const { tempsPassage, passageDeVente, coteRefus } = await import("../src/stats/tempsTerminal.js");
+    const t = tempsPassage(accepte() as never);
+    expect(t).toEqual({ presentationMs: 7000, autorisationMs: 5000, payerVerdictMs: 12800, enregistrementMs: 2350, cause: null });
+    const r = tempsPassage(refuse() as never);
+    expect(r.autorisationMs).toBeNull();
+    expect(r.payerVerdictMs).toBe(48900);
+    expect(r.cause).toBe("banque_injoignable");
+    expect(coteRefus("banque_injoignable")).toBe("nous");
+    expect(coteRefus("code_faux")).toBe("carte");
+    expect(coteRefus("nouvelle_cause")).toBe("autre");
+    // La vente refusée de 23:40:51 retrouve son passage
+    expect(passageDeVente([accepte(), refuse()] as never, new Date("2026-12-23T23:40:52+01:00"))?.statut).toBe("refuse");
+    expect(passageDeVente([accepte()] as never, new Date("2026-12-23T23:40:52+01:00"))).toBeNull();
+  });
+});

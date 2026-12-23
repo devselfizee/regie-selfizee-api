@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { conditionsLieu, et, periodesComparaison, ymd, type Filtres } from "./filtres.js";
+import { coteRefus, passagesDuParcours, tempsPassage, type CoteRefus, type TempsPassage } from "./tempsTerminal.js";
 
 // Analyse des paiements (maquette « Paiements », onglet Analyse) : ce qui se passe entre l'appui sur « Payer »
 // et le tirage. Unité : la demande de paiement, une par séance (parcours invité de l'avenant du 26/10/2026).
@@ -21,6 +22,8 @@ interface Passage {
   montant: number;
   h: string;
   test: boolean;
+  /** Famille de la cause d'un refus (avenant ventes n° 5) */
+  cause: string | null;
 }
 
 interface LigneSeance {
@@ -36,6 +39,8 @@ interface LigneSeance {
   paiement_statut: string | null;
   paiement_montant_cents: number | null;
   passages: Passage[] | null;
+  paiement_passages: unknown;
+  upsell_passages: unknown;
   module_code: string | null;
   module_libelle: string | null;
 }
@@ -65,6 +70,8 @@ interface Seance {
   /** Page de paiement affichée → « Payer » (s) */
   pageAPayerS: number | null;
   demandesRepetees: boolean;
+  /** Temps au terminal de chaque passage du parcours (avenant n° 3) */
+  temps: TempsPassage[];
 }
 
 const secondes = (de: Date | string | null | undefined, a: Date | string | null | undefined) => {
@@ -105,13 +112,15 @@ async function lireSeances(f: Filtres): Promise<LigneSeance[]> {
            (p.etapes ->> 'paiement')::timestamptz affichee,
            (p.etapes ->> 'paiement_demande')::timestamptz demande,
            (p.etapes ->> 'impression')::timestamptz impression,
-           p.paiement_demandes, p.paiement_statut, p.paiement_montant_cents, v.passages
+           p.paiement_demandes, p.paiement_statut, p.paiement_montant_cents, v.passages,
+           p.paiement_passages, p.upsell_passages
     FROM parcours p JOIN lieux l ON l.id = p.lieu_id JOIN bornes b ON b.id = p.borne_id
     LEFT JOIN LATERAL (
       -- Passages de la séance, dans l'ordre : ni remboursements, ni « +1 pour un pote », ni séances à 0 €.
       -- La fenêtre d'horodatage ne sert qu'à profiter de l'index (borne, horodatage).
       SELECT json_agg(json_build_object('statut', a.statut, 'motif', a.motif, 'encaissement', a.encaissement,
-                                        'montant', a.montant_ttc_cents, 'h', a.horodatage, 'test', a.test)
+                                        'montant', a.montant_ttc_cents, 'h', a.horodatage, 'test', a.test,
+                                        'cause', a.cause_refus)
                       ORDER BY a.horodatage, a.id) passages,
              max(a.type_module_id) type_module_id
       FROM transactions a
@@ -172,6 +181,7 @@ function seance(r: LigneSeance): Seance | null {
     demandeATirageS: paye ? secondes(r.demande, r.impression) : null,
     pageAPayerS: secondes(r.affichee, r.demande),
     demandesRepetees: n(r.paiement_demandes) > 1 || passages.length > 1,
+    temps: passagesDuParcours(r.paiement_passages, r.upsell_passages).map(tempsPassage),
   };
 }
 
@@ -219,6 +229,49 @@ function groupeHoraire(s: Seance[]) {
   };
 }
 
+const enS = (ms: number | null) => (ms === null ? null : Math.round(ms / 100) / 10);
+
+/**
+ * Temps au terminal (demande des bornes du 23/12/2026) : médianes par passage. « Carte lue → verdict » quand la borne
+ * date la carte lue, sinon « Payer → verdict » (temps de l'invité compris).
+ */
+function temps(s: Seance[]) {
+  const t = s.flatMap((x) => x.temps);
+  const valeurs = (k: keyof Omit<TempsPassage, "cause">) => t.map((x) => x[k]).filter((v): v is number => v !== null);
+  const autorisation = valeurs("autorisationMs");
+  const presentation = valeurs("presentationMs");
+  const payer = valeurs("payerVerdictMs");
+  const enregistrement = valeurs("enregistrementMs");
+  return {
+    passages: t.length,
+    presentation: { nb: presentation.length, medianeS: enS(mediane(presentation)) },
+    autorisation: { nb: autorisation.length, medianeS: enS(mediane(autorisation)), p90S: enS(centile(autorisation, 0.9)) },
+    payerVerdict: { nb: payer.length, medianeS: enS(mediane(payer)) },
+    enregistrement: { nb: enregistrement.length, medianeS: enS(mediane(enregistrement)), p90S: enS(centile(enregistrement, 0.9)) },
+  };
+}
+
+/**
+ * Causes des refus (avenant ventes n° 5) : chaque paiement refusé compte, avec la cause de la vente (sinon celle du
+ * passage du parcours). Sans cause : borne pas encore à jour, carte du lieu, ou Hexapay.
+ */
+function causes(s: Seance[]) {
+  const compte = new Map<string, number>();
+  let sansCause = 0;
+  for (const x of s) {
+    const parcours = x.temps.map((t) => t.cause).filter((c): c is string => !!c);
+    const refus = x.passages.filter((p) => p.statut === "REFUSEE");
+    refus.forEach((p, i) => {
+      const c = p.cause ?? parcours[i] ?? null;
+      if (c) compte.set(c, (compte.get(c) ?? 0) + 1);
+      else sansCause++;
+    });
+  }
+  const liste = [...compte.entries()].map(([cause, nb]) => ({ cause, cote: coteRefus(cause) as CoteRefus, nb })).sort((a, b) => b.nb - a.nb);
+  const parCote = (c: CoteRefus) => liste.filter((x) => x.cote === c).reduce((t, x) => t + x.nb, 0);
+  return { liste, sansCause, carte: parCote("carte"), nous: parCote("nous"), invite: parCote("invite"), autre: parCote("autre") };
+}
+
 /** Restriction de l'analyse : une borne, un type de module de paiement (code du référentiel) */
 export interface RestrictionPaiements {
   borneId?: number;
@@ -262,9 +315,15 @@ export async function analysePaiements(f: Filtres, { borneId, typeModule }: Rest
     tranches.set(t, [...(tranches.get(t) ?? []), x]);
   }
 
-  // Terminal par terminal
+  // Terminal par terminal, lieu par lieu
   const parBorne = new Map<number, Seance[]>();
   for (const x of s) parBorne.set(x.borneId, [...(parBorne.get(x.borneId) ?? []), x]);
+  const parLieu = new Map<number, Seance[]>();
+  for (const x of s) parLieu.set(x.lieu.id, [...(parLieu.get(x.lieu.id) ?? []), x]);
+  const tempsEtCauses = (l: Seance[]) => {
+    const c = causes(l);
+    return { temps: temps(l), refusCarte: c.carte, refusNous: c.nous };
+  };
 
   const offerts = s.filter((x) => x.offert);
   const incertains = s.filter((x) => x.incertain);
@@ -340,7 +399,13 @@ export async function analysePaiements(f: Filtres, { borneId, typeModule }: Rest
         muets: l.filter((x) => aUn(x, "EXPIREE")).length,
         refusBanque: l.filter((x) => aUn(x, "REFUSEE", "BANQUE")).length,
         offerts: somme(l.filter((x) => x.offert)),
+        ...tempsEtCauses(l),
       }))
+      .sort((a, b) => b.demandes - a.demandes),
+    // Demande des bornes du 23/12 : temps au terminal et causes des refus, en tout et lieu par lieu
+    terminal: { temps: temps(s), causes: causes(s) },
+    parLieu: [...parLieu.values()]
+      .map((l) => ({ lieu: l[0].lieu, demandes: l.length, aboutis: l.filter((x) => x.paye).length, ...tempsEtCauses(l) }))
       .sort((a, b) => b.demandes - a.demandes),
   };
 }

@@ -14,6 +14,7 @@ import { lienPageSouvenir } from "../config-evenement/generation.js";
 import { lienBooth, raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente, seancesPossibles } from "../codes/codes.js";
+import { coteRefus, passageDeVente, passagesDuParcours, tempsPassage } from "../stats/tempsTerminal.js";
 
 // Recherche de ventes et remboursements (admin). La borne ne rembourse jamais :
 // un remboursement est saisi ici, rattaché à la vente d'origine (avenant synchro, § 3.7).
@@ -247,7 +248,10 @@ ventesRouter.get(
       }),
       prisma.parcours.findMany({
         where: { borneId: v.borneId, parcoursId: { in: seances } },
-        select: { parcoursId: true, debut: true, fin: true, dureeS: true, issue: true, etapes: true, cadre: true, photos: true, tirages: true, photoUuid: true, evenement: true },
+        select: {
+          parcoursId: true, debut: true, fin: true, dureeS: true, issue: true, etapes: true, cadre: true, photos: true, tirages: true, photoUuid: true, evenement: true,
+          paiementPassages: true, upsellPassages: true,
+        },
       }),
       // Motifs des remboursements (journal d'audit)
       v.derivees.length
@@ -255,7 +259,14 @@ ventesRouter.get(
         : Promise.resolve([]),
     ]);
     // Parcours de la séance : celui du même jour d'abord (son identifiant est renvoyé avec lui)
-    const parcours = seances.map((id) => parcoursPossibles.find((p) => p.parcoursId === id)).find((p) => !!p) ?? null;
+    const parcoursComplet = seances.map((id) => parcoursPossibles.find((p) => p.parcoursId === id)).find((p) => !!p) ?? null;
+    // Sans les passages bruts : seul le temps de ce paiement sort (terminal)
+    const parcours = parcoursComplet ? (({ paiementPassages: _p, upsellPassages: _u, ...r }) => r)(parcoursComplet) : null;
+    // Temps au terminal de ce paiement (demande des bornes du 23/12) : son passage dans le parcours, par l'heure du verdict
+    const passage = parcoursComplet ? passageDeVente(passagesDuParcours(parcoursComplet.paiementPassages, parcoursComplet.upsellPassages), v.horodatage) : null;
+    const temps = passage ? tempsPassage(passage) : null;
+    const cause = v.causeRefus ?? temps?.cause ?? null;
+    const terminal = temps || cause ? { ...(temps ?? {}), cause, cote: coteRefus(cause) } : null;
     // Codes de remise de la vente (envoyé avec elle, ou utilisé pendant sa séance) et leur remise
     const nomsCodes = (await codesDesVentes([v])).get(v.id) ?? [];
     const codesRemise = nomsCodes.length
@@ -299,6 +310,7 @@ ventesRouter.get(
       rembourseCents: v.derivees.reduce((s, r) => s + r.montantTtcCents, 0),
       seance: { code: seance, paiements: paiementsSeance.map((p) => ({ ...p, id: p.id.toString() })) },
       parcours,
+      terminal,
       photoUuid: photoUuid ?? booth?.photoUuid ?? null,
       photoUrl: media?.vignette ?? (booth ? vignetteBooth(booth) : null) ?? urlPhoto(photoUuid),
       media,
