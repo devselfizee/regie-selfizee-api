@@ -25,6 +25,10 @@ export const TONS = ["club", "bar", "famille", "pro"] as const;
 export const ILLUSTRATIONS = ["festif", "chic", "serie", "client", "photos", "camera", "aucune"] as const;
 export const ILLUSTRATIONS_ACCUEIL = ["memes", "festif", "chic", "serie", "client", "photos"] as const;
 export const LOTS = ["free", "pct50", "pct30", "none"] as const;
+// Envoi de la photo par e-mail proposé à la borne : l'écran de saisie de l'adresse vient avant ou après le paiement
+export const MOMENTS_MAIL = ["avant", "apres"] as const;
+/** Envoi par e-mail d'une fiche enregistrée avant ce réglage : coupé, texte habituel du mail. */
+export const ENVOI_MAIL_DEFAUT = { actif: false, moment: "apres" as const, sujet: null, message: null };
 
 const texte = z.string().trim().max(200);
 const facultatif = (s: z.ZodType<string>) => s.nullable().optional().transform((v) => (v ? v : null));
@@ -94,6 +98,17 @@ export const reglagesSchema = z
       reimpressionWeb: z.boolean(),
       photoAppel: z.object({ actif: z.boolean(), inactiviteSec: z.number().int().min(10).max(3600) }),
       envoiPostal: z.object({ actif: z.boolean(), fraisCents: z.number().int().min(0).max(100_00) }),
+      // Envoi de la photo par e-mail proposé à chaque séance sur la borne (demande du 23/12/2026) : activé ou non,
+      // adresse demandée avant ou après le paiement. Sujet et message : ceux du mail de livraison de cet événement
+      // (null : le texte habituel). Le mail part du serveur Régie (src/souvenir/envois.ts), pas de la borne.
+      envoiMail: z
+        .object({
+          actif: z.boolean().default(false),
+          moment: z.enum(MOMENTS_MAIL).default("apres"),
+          sujet: facultatif(z.string().trim().max(150)),
+          message: facultatif(z.string().trim().max(600)),
+        })
+        .default(ENVOI_MAIL_DEFAUT),
     }),
   })
   .strict();
@@ -170,6 +185,7 @@ export function reglagesParDefaut(lieu: { enseigne: string; ville: string | null
       reimpressionWeb: false,
       photoAppel: { actif: false, inactiviteSec: 60 },
       envoiPostal: { actif: false, fraisCents: 200 },
+      envoiMail: { ...ENVOI_MAIL_DEFAUT },
     },
   };
 }

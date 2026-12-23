@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma.js";
 import { emailConfigure, envoyerEmail, type PieceJointe } from "../lib/envoi.js";
 import { extensionDuChemin, lireBuffer, mimeDe } from "../lib/stockage.js";
 import { lienPageSouvenir } from "../config-evenement/generation.js";
+import { reglagesSchema } from "../config-evenement/reglages.js";
 import { adressePage, basePublique } from "./base.js";
 import { jetonOubli } from "./jeton.js";
 import { mailCode, mailIntrouvable, mailLivraison, mailToutes, raisonSeance, type LotGagne, type Pied } from "./mails.js";
@@ -119,6 +120,14 @@ async function piecesJointes(i: Pick<SouvenirInscription, "codeEvent" | "photoUu
   return pj;
 }
 
+/** Sujet et message du mail propres à l'événement (fiche événement › À la borne, envoi par e-mail activé) ; sinon le texte habituel. */
+async function texteDuMail(code: string) {
+  const e = await prisma.configEvenement.findUnique({ where: { code }, select: { reglages: true } }).catch(() => null);
+  const m = reglagesSchema.safeParse(e?.reglages).data?.tarifs.envoiMail;
+  // Envoi par e-mail coupé : les champs ne sont plus à l'écran, un texte resté enregistré ne s'applique pas
+  return m?.actif ? m : null;
+}
+
 export async function preparerLivraison(i: SouvenirInscription): Promise<Preparation> {
   const j = { code: i.codeEvent, photoUuid: i.photoUuid };
   const base = basePublique();
@@ -130,6 +139,7 @@ export async function preparerLivraison(i: SouvenirInscription): Promise<Prepara
   const pj = await piecesJointes(i, s.evenement.lieu, date);
   const photo = s.visuels.find((v) => v.type === "photo");
   const l = s.evenement.liens;
+  const propre = await texteDuMail(i.codeEvent);
   const mail = mailLivraison({
     lieu: s.evenement.lieu,
     ville: s.evenement.ville,
@@ -142,6 +152,8 @@ export async function preparerLivraison(i: SouvenirInscription): Promise<Prepara
     facebook: lienSuivi("facebook", i.id, FACEBOOK_SELFIZEE),
     hashtag: l.hashtag?.trim() || "@selfizee",
     avecGif: pj.some((p) => p.type === "image/gif"),
+    sujet: propre?.sujet,
+    message: propre?.message,
     pied: pied(raisonSeance(s.evenement.lieu, s.evenement.ville, date), i.id),
   });
   return { mail, pj };

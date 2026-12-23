@@ -177,6 +177,11 @@ export function genererConfig({ code, motDePasseTableau, reglages: r, horaires, 
       attractShootIdleSec: t.photoAppel.inactiviteSec,
       postalDelivery: t.envoiPostal.actif,
       postalFee: euros(t.envoiPostal.fraisCents),
+      // Envoi de la photo par e-mail proposé à chaque séance, adresse demandée avant ou après le paiement (demande du
+      // 23/12/2026). Noms de réglages proposés à l'équipe de la borne, à confirmer ; les adresses reviennent par
+      // shareWithOthers et le mail part du serveur Régie.
+      emailDelivery: t.envoiMail.actif,
+      emailDeliveryStep: t.envoiMail.moment === "avant" ? "beforePayment" : "afterPayment",
       // Le lieu (écran 1)
       phrasesTone: l.ton,
       // Illustrations (mémo du 05/11) : les photos de l'événement sont dans le zip (dossier lu en premier),
