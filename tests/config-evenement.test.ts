@@ -57,9 +57,12 @@ describe("config.json d'un événement régie", () => {
     const { envoiMail: _retire, ...tarifs } = laRuche().tarifs;
     const relue = reglagesSchema.parse({ ...laRuche(), tarifs });
     expect(relue.tarifs.envoiMail).toEqual({ actif: false, moment: "apres", sujet: null, message: null });
-    // Sujet et message vides : le texte habituel du mail
-    const saisie = reglagesSchema.parse({ ...laRuche(), tarifs: { ...tarifs, envoiMail: { actif: true, moment: "avant", sujet: "  ", message: " Merci d'être venus ! " } } });
-    expect(saisie.tarifs.envoiMail).toEqual({ actif: true, moment: "avant", sujet: null, message: "Merci d'être venus !" });
+    // Sujet vide : le sujet habituel. Message en texte riche : seules les balises de mise en forme sont gardées
+    const saisie = reglagesSchema.parse({ ...laRuche(), tarifs: { ...tarifs, envoiMail: { actif: true, moment: "avant", sujet: "  ", message: "<p onclick=\"x()\">Merci <b>d'être venus</b> !</p><script>alert(1)</script>" } } });
+    expect(saisie.tarifs.envoiMail).toEqual({ actif: true, moment: "avant", sujet: null, message: "<p>Merci <b>d'être venus</b> !</p>" });
+    // Éditeur vidé : il reste un retour à la ligne, donc pas de message
+    const vide = reglagesSchema.parse({ ...laRuche(), tarifs: { ...tarifs, envoiMail: { actif: true, moment: "apres", sujet: null, message: "<div><br></div>" } } });
+    expect(vide.tarifs.envoiMail.message).toBeNull();
   });
 
   it("suit l'ordre des gabarits choisis et les formats mis en avant", () => {

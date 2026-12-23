@@ -5,6 +5,8 @@
 // maquette sont ignorés par Outlook, qui garde une mise en page lisible.
 // Ici, seulement la mise en forme : les données sont préparées par envois.ts.
 
+import { nettoyerTexteRiche, versTexte } from "../lib/texteRiche.js";
+
 export type LotGagne = "free" | "pct50" | "pct30";
 
 export interface Pied {
@@ -116,7 +118,7 @@ export interface DonneesLivraison {
   /** Texte du bloc partage (@selfizee par défaut) */
   hashtag: string;
   avecGif: boolean;
-  /** Sujet et message propres à l'événement (fiche événement › À la borne) ; absents : le texte habituel. `{{lieu}}` = nom du lieu */
+  /** Sujet et message (texte riche) propres à l'événement (fiche événement › À la borne) ; absents : le texte habituel. `{{lieu}}` = nom du lieu */
   sujet?: string | null;
   message?: string | null;
   pied: Pied;
@@ -125,13 +127,25 @@ export interface DonneesLivraison {
 /** `{{lieu}}` d'un texte saisi sur la fiche événement → le nom du lieu. */
 const avecLieu = (texte: string, lieu: string) => texte.replace(/\{\{\s*lieu\s*\}\}/gi, () => lieu);
 
+/**
+ * Message saisi sur la fiche événement (texte riche : gras, italique, souligné, listes) → HTML du mail : balises
+ * nettoyées, `{{lieu}}` remplacé, marges en ligne pour les clients mail. Null s'il est vide.
+ */
+function messageEnHtml(message: string, lieu: string): string | null {
+  const propre = nettoyerTexteRiche(message);
+  if (!propre) return null;
+  return avecLieu(propre, h(lieu))
+    .replace(/<(p|div)>/g, '<$1 style="margin:0 0 10px;">')
+    .replace(/<(ul|ol)>/g, '<$1 style="margin:0 0 10px;padding:0 0 0 22px;text-align:left;">');
+}
+
 export function mailLivraison(d: DonneesLivraison): MailPret {
   const lieu = h(d.lieu);
   const code = d.codeSeance ? h(d.codeSeance) : null;
   const pj = d.avecGif ? "Ta photo et ton GIF sont en pièces jointes. Mets-les partout." : "Ta photo est en pièce jointe. Mets-la partout.";
   // Une séance, une photo : tout au singulier (retour du 04/12 : « Tes photos… » ne collait pas)
   const reste = d.avecGif ? "Ta photo et ton GIF restent" : "Ta photo reste";
-  const message = d.message?.trim() ? avecLieu(d.message.trim(), d.lieu) : null;
+  const message = d.message ? messageEnHtml(d.message, d.lieu) : null;
   const sujet = d.sujet?.trim() ? avecLieu(d.sujet.trim(), d.lieu).replace(/[\r\n]+/g, " ") : null;
   const lignes = [
     titre("Ta photo<br>est là."),
@@ -144,7 +158,7 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
     </td></tr></table>
   </td></tr>`
       : "",
-    message ? ligne(h(message).replace(/\r?\n/g, "<br>"), `padding:0 0 22px;${ARIAL}font-size:15px;line-height:1.55;color:#f7f1ff;`) : "",
+    message ? ligne(message, `padding:0 0 12px;${ARIAL}font-size:15px;line-height:1.55;color:#f7f1ff;`) : "",
     ligne(pj, `padding:0 0 6px;${ARIAL}font-size:15px;font-weight:bold;color:#f7f1ff;`),
     ligne(
       `${reste} 90 jours sur <a href="${h(d.page)}" style="color:#ffe14d;font-weight:bold;">ta page</a>.` +
@@ -182,7 +196,7 @@ export function mailLivraison(d: DonneesLivraison): MailPret {
     "TES PHOTOS SONT LÀ.",
     `${lieuEtVille(d.lieu, d.ville)} · ${jourMois(d.date)} · ${heure(d.date)}`,
     "",
-    ...(message ? [message, ""] : []),
+    ...(message ? [versTexte(message), ""] : []),
     d.avecGif ? "Ta photo et ton GIF sont en pièces jointes." : "Ta photo est en pièce jointe.",
     `${reste} 90 jours sur ta page : ${d.page}`,
     ...(d.codeSeance ? [`Ton code, si tu n'as plus le lien : ${d.codeSeance}`, "", `Réimprime ta photo pour un pote : sur l'écran d'accueil de la borne, appuie sur Réimprimer et tape ton code ${d.codeSeance}.`] : []),

@@ -1,5 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { h } from "../souvenir/mails.js";
+import { versTexte } from "../lib/texteRiche.js";
 
 // Mails de la plateforme RGPD, paramétrables dans la Régie (Paramètres → E-mails RGPD) : sujet, corps en texte riche
 // (gras, italique, listes) et, pour la notification interne, ses destinataires. Les variables {{…}} sont remplacées à
@@ -125,19 +126,7 @@ const remplacer = (gabarit: string, vars: Variables, enHtml: boolean) =>
     return enHtml ? (v.html ?? h(v.texte)) : v.texte;
   });
 
-/** Texte brut d'un corps HTML (version texte du mail). */
-export const versTexte = (html: string) =>
-  html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|table)>/gi, "\n\n")
-    .replace(/<\/(li|tr)>/gi, "\n")
-    .replace(/<li>/gi, "• ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n))).replace(/&amp;/g, "&")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+export { versTexte };
 
 /**
  * Met le modèle en forme : variables remplacées, corps dans la mise en page Selfizee (bandeau rose, carte blanche).
