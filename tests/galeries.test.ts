@@ -94,6 +94,19 @@ async function media(nom: string, o: { evtId: number; lieuId: number; code: stri
   ids[nom] = m.uuid;
 }
 
+/** Une vraie vente (CB, 7,31 €) de la borne au lieu donné ; pikcloudUuid : le photo_uuid de la séance, s'il est envoyé */
+async function vente(borneId: number, id: string, horodatage: string, pikcloudUuid: string | null, lieuId: number) {
+  const typeModule = await prisma.typeModulePaiement.findFirstOrThrow();
+  const lot = await prisma.importLot.create({ data: { source: "API", type: "TRANSACTIONS", payloadSha256: "1".repeat(64), payload: {}, statut: "OK" } });
+  await prisma.transaction.create({
+    data: {
+      borneId, transactionIdModule: id, lieuId, horodatage: new Date(horodatage), offsetMinutes: 60, jourLocal: new Date(`${horodatage.slice(0, 10)}T00:00:00Z`),
+      montantTtcCents: 731, tauxTvaBp: 2000, montantHtCents: 609, statut: "ACCEPTEE", typeModuleId: typeModule.id, moyenPaiement: "CB",
+      pikcloudUuid, produitCode: "PHOTO", nbTirages: 1, logicielVersion: "1.9.5", importId: lot.id,
+    },
+  });
+}
+
 beforeEach(async () => {
   mails.envois = [];
   mails.reponse = null;
@@ -345,6 +358,41 @@ describe("galerie client : lien de partage d'une photo", () => {
   });
 });
 
+describe("galerie client : photos achetées", () => {
+  it("pastille et filtre « Achetées » : séance payée par son lien ou par l'heure, ventes du lieu seulement, jamais le prix", async () => {
+    const { cle } = await creer();
+    const gamme = await prisma.gamme.findUniqueOrThrow({ where: { code: "SPHERIK" } });
+    const borne = (await prisma.borne.create({ data: { identifiant: "S12", gammeId: gamme.id } })).id;
+    const uuid1 = "a1b2".repeat(8);
+    const uuid2 = "c3d4".repeat(8);
+    await prisma.media.update({ where: { uuid: ids.photo1 }, data: { photoUuid: uuid1, borneId: borne } });
+    await prisma.media.update({ where: { uuid: ids.multi2 }, data: { photoUuid: uuid2, borneId: borne } });
+    await prisma.media.update({ where: { uuid: ids.gif4 }, data: { borneId: borne } });
+    // photo1 : vente reliée par le photo_uuid ; gif4 : vente sans photo_uuid, 2 min après la prise de vue sur la même
+    // borne (rapprochée par l'heure) ; multi2 : vente d'un autre lieu, pas pour cette galerie
+    await vente(borne, "S12-20261219-AAAAAA-1", "2026-12-19T21:03:00Z", uuid1, lieuA);
+    await vente(borne, "S12-20261219-BBBBBB-1", "2026-12-19T23:02:00Z", null, lieuA);
+    await vente(borne, "S12-20261220-CCCCCC-1", "2026-12-20T00:49:00Z", uuid2, lieuB);
+
+    const r = (await serveur.get(`/souvenir/v1/galeries/${cle}`).expect(200)).body;
+    expect(r).toMatchObject({ total: 4, achetees: 2 });
+    expect(Object.fromEntries(r.medias.map((m: { id: string; achetee: boolean }) => [m.id, m.achetee]))).toEqual({
+      [ids.multi2]: false, [ids.gif4]: true, [ids.video3]: false, [ids.photo1]: true,
+    });
+    expect(JSON.stringify(r)).not.toMatch(/montant|prix|cents|tirages/i);
+
+    const f = (await serveur.get(`/souvenir/v1/galeries/${cle}?achetees=1`).expect(200)).body;
+    expect(f).toMatchObject({ total: 2, achetees: 2, compteurs: { photo: 2, video: 1, gif: 1 } });
+    expect(f.medias.map((m: { id: string }) => m.id)).toEqual([ids.gif4, ids.photo1]);
+    const fp = (await serveur.get(`/souvenir/v1/galeries/${cle}?achetees=1&type=photo`).expect(200)).body;
+    expect(fp.medias.map((m: { id: string }) => m.id)).toEqual([ids.photo1]);
+
+    // Photo partagée seule : rien sur l'achat
+    const jeton = r.medias.find((m: { id: string }) => m.id === ids.photo1).partage;
+    expect((await serveur.get(`/souvenir/v1/galeries/photo/${jeton}`).expect(200)).body.media).not.toHaveProperty("achetee");
+  });
+});
+
 describe("galerie client : événement booth", () => {
   const env = { url: process.env.BOOTH_URL, jeton: process.env.BOOTH_API_TOKEN };
   let creneau: number;
@@ -497,6 +545,18 @@ describe("galerie client : événement booth", () => {
     // Galerie désactivée : plus rien
     await alice.patch(url(creneau, "booth")).send({ active: false }).expect(200);
     await request(app).get(chemin(photoB.ecran)).expect(404);
+  });
+
+  it("photos achetées : ventes du lieu reliées à la séance Booth", async () => {
+    const { cle } = await creerBooth();
+    const borne = await prisma.borne.findFirstOrThrow({ where: { identifiant: "S12" } });
+    await vente(borne.id, "S12-20261219-BOOTH1-1", "2026-12-19T21:16:00Z", "c3d4".repeat(16), lieuA);
+    const r = (await serveur.get(`/souvenir/v1/galeries/${cle}`).expect(200)).body;
+    expect(r.achetees).toBe(1);
+    expect(r.medias.map((m: { id: string; achetee: boolean }) => [m.id, m.achetee])).toEqual([["d4e5".repeat(16), false], ["c3d4".repeat(16), true]]);
+    const f = (await serveur.get(`/souvenir/v1/galeries/${cle}?achetees=1`).expect(200)).body;
+    expect(f).toMatchObject({ total: 1, achetees: 1 });
+    expect(f.medias.map((m: { id: string }) => m.id)).toEqual(["c3d4".repeat(16)]);
   });
 });
 

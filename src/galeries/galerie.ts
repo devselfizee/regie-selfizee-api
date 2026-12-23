@@ -7,7 +7,8 @@ import { prisma } from "../lib/prisma.js";
 import { HttpError } from "../lib/http.js";
 import { FUSEAU_METIER, jourEtHeureLocaux } from "../lib/temps.js";
 import { EXTENSIONS_VIDEO, extensionDuChemin } from "../lib/stockage.js";
-import { perimetreCreneauBooth, photoDeBooth, toutesPhotosBooth, type PhotoBooth } from "../lib/photosBooth.js";
+import { perimetreCreneauBooth, photoDeBooth, photosVenduesBooth, toutesPhotosBooth, type PhotoBooth } from "../lib/photosBooth.js";
+import { mediasAchetes } from "../lib/seancesVentes.js";
 import { urlSignee } from "../souvenir/seance.js";
 
 // Galerie client d'un événement (galerie.selfizee.fr, demande du 22/12/2026 ; contrat : docs/galerie-client.md).
@@ -131,6 +132,11 @@ export interface MediaGalerie {
   telechargement: string | null;
   /** Jeton du lien de partage de cette photo seule (jetonPhoto) ; null : pas de lien possible */
   partage: string | null;
+  /**
+   * Achetée : séance payée (même règle que la galerie de la Régie), jamais le prix (demande du 23/12). Seulement dans
+   * la galerie ; absent avec une photo partagée seule.
+   */
+  achetee?: boolean;
 }
 
 export interface PageGalerie {
@@ -139,6 +145,8 @@ export interface PageGalerie {
   parPage: number;
   /** Nombre de médias par type, pour n'afficher que les filtres utiles (booth : jamais de GIF) */
   compteurs: Record<TypeGalerie, number>;
+  /** Médias achetés de l'événement (tous types), pour le filtre « Achetées » */
+  achetees: number;
   /** Premier et dernier jour des prises de vue (heure de Paris) */
   du: string | null;
   au: string | null;
@@ -236,11 +244,11 @@ const estHttp = (u: string | null): u is string => !!u && /^https?:\/\//i.test(u
 /** Une page de médias. `base` : adresse publique de cette API, pour les URLs signées des fichiers de la Régie. */
 type GaleriePage = Pick<GalerieClient, "id" | "cle" | "configEvenementId" | "evenementBoothId">;
 
-const selectMedia = { uuid: true, typeMedia: true, mediaChemin: true, vignetteChemin: true, datePhoto: true } as const;
+const selectMedia = { id: true, uuid: true, photoUuid: true, typeMedia: true, mediaChemin: true, vignetteChemin: true, datePhoto: true } as const;
 type MediaRegie = Prisma.MediaGetPayload<{ select: typeof selectMedia }>;
 
 /** Un média de la Régie tel que la galerie le montre : fichiers en URLs signées, lien de partage. */
-const versMediaRegie = (g: GaleriePage, m: MediaRegie, base: string): MediaGalerie => ({
+const versMediaRegie = (g: GaleriePage, m: MediaRegie, base: string, achetee?: boolean): MediaGalerie => ({
   id: m.uuid,
   type: typeDe(m),
   prisLe: m.datePhoto?.toISOString() ?? null,
@@ -248,9 +256,10 @@ const versMediaRegie = (g: GaleriePage, m: MediaRegie, base: string): MediaGaler
   ecran: urlSignee(base, cheminFichier(g.id, m.uuid, "e")),
   telechargement: urlSignee(base, cheminFichier(g.id, m.uuid, "t")),
   partage: jetonPhoto(g, m.uuid),
+  ...(achetee === undefined ? {} : { achetee }),
 });
 
-type PhotoBoothGalerie = PhotoBooth & { id: string };
+type PhotoBoothGalerie = PhotoBooth & { id: string; achetee?: boolean };
 
 /**
  * Une photo de Booth telle que la galerie la montre. Vignette et vidéo à l'écran : adresses de Booth. Photo à l'écran
@@ -268,15 +277,22 @@ function versMediaBooth(g: GaleriePage, p: PhotoBoothGalerie, base: string): Med
     ecran: p.video ? p.urlPhoto : fichier("e"),
     telechargement: fichier("t"),
     partage: jetonPhoto(g, p.id),
+    ...(p.achetee === undefined ? {} : { achetee: p.achetee }),
   };
 }
 
-/** Les photos d'un événement booth montrées dans la galerie : liste entière de Booth (gardée 2 minutes), sans les séances de test. */
-async function photosBoothGalerie(ev: EvenementGalerie): Promise<PhotoBoothGalerie[]> {
+/**
+ * Les photos d'un événement booth montrées dans la galerie : liste entière de Booth (gardée 2 minutes), sans les séances
+ * de test ; `avecAchats` : chacune dit si elle est achetée (ventes du lieu, photosVenduesBooth).
+ */
+async function photosBoothGalerie(ev: EvenementGalerie, avecAchats = false): Promise<PhotoBoothGalerie[]> {
   const b = await prisma.evenementBooth.findUniqueOrThrow({ where: { id: ev.id } });
   const { du, au, bornes } = await perimetreCreneauBooth(ev.lieuId, b);
   const brutes = bornes.length ? await toutesPhotosBooth({ code: b.code, bornes, du, au }) : [];
-  return brutes.map((p, i) => ({ ...photoDeBooth(p), id: p.uuid ?? `booth-${i}` })).filter((p) => !p.test && (p.urlPhoto || p.urlVignette));
+  const vendues = avecAchats && brutes.length ? await photosVenduesBooth(b.code, ev.lieuId, brutes) : null;
+  return brutes
+    .map((p, i) => ({ ...photoDeBooth(p), id: p.uuid ?? `booth-${i}`, ...(vendues ? { achetee: !!p.uuid && vendues.has(p.uuid) } : {}) }))
+    .filter((p) => !p.test && (p.urlPhoto || p.urlVignette));
 }
 
 /** Une photo de la galerie (lien de partage d'une photo seule) ; null si elle n'y est pas ou plus. */
@@ -293,14 +309,18 @@ export async function photoGalerie(g: GaleriePage, ev: EvenementGalerie, id: str
 export async function pageGalerie(
   g: GaleriePage,
   ev: EvenementGalerie,
-  f: { page: number; type?: TypeGalerie; ordre: Ordre },
+  f: { page: number; type?: TypeGalerie; ordre: Ordre; achetees?: boolean },
   base: string
 ): Promise<PageGalerie> {
   if (ev.sorte === "evenement") {
     const visibles = visiblesDe(ev.id);
-    const where = f.type ? { AND: [visibles, FILTRES[f.type]] } : visibles;
+    // Achetés : séances payées du lieu reliées aux médias de l'événement (même règle que la galerie de la Régie)
+    const achats = await mediasAchetes(visibles, { lieuId: ev.lieuId });
+    const achetes: Prisma.MediaWhereInput = { OR: [{ photoUuid: { in: achats.uuids } }, { id: { in: achats.ids } }] };
+    const filtres = [visibles, ...(f.type ? [FILTRES[f.type]] : []), ...(f.achetees ? [achetes] : [])];
+    const where = filtres.length > 1 ? { AND: filtres } : visibles;
     const sens = f.ordre === "recent" ? "desc" : "asc";
-    const [medias, total, photo, video, gif, bornes] = await Promise.all([
+    const [medias, total, photo, video, gif, achetees, bornes] = await Promise.all([
       prisma.media.findMany({
         where,
         orderBy: [{ datePhoto: { sort: sens, nulls: "last" } }, { id: sens }],
@@ -312,26 +332,30 @@ export async function pageGalerie(
       prisma.media.count({ where: { AND: [visibles, FILTRES.photo] } }),
       prisma.media.count({ where: { AND: [visibles, FILTRES.video] } }),
       prisma.media.count({ where: { AND: [visibles, FILTRES.gif] } }),
+      prisma.media.count({ where: { AND: [visibles, achetes] } }),
       prisma.media.aggregate({ where: visibles, _min: { datePhoto: true }, _max: { datePhoto: true } }),
     ]);
+    const uuidsAchetes = new Set(achats.uuids);
+    const idsAchetes = new Set(achats.ids);
     return {
       total,
       page: f.page,
       parPage: PAR_PAGE_GALERIE,
       compteurs: { photo, video, gif },
+      achetees,
       du: bornes._min.datePhoto ? jourParis(bornes._min.datePhoto) : null,
       au: bornes._max.datePhoto ? jourParis(bornes._max.datePhoto) : null,
-      medias: medias.map((m) => versMediaRegie(g, m, base)),
+      medias: medias.map((m) => versMediaRegie(g, m, base, (!!m.photoUuid && uuidsAchetes.has(m.photoUuid)) || idsAchetes.has(m.id))),
     };
   }
 
   // Événement booth : la liste entière lue chez Booth (gardée 2 minutes) ; filtres, tri et compteurs faits ici
-  const visibles = await photosBoothGalerie(ev);
+  const visibles = await photosBoothGalerie(ev, true);
   const typeBooth = (p: PhotoBooth): TypeGalerie => (p.video ? "video" : "photo");
   const instant = (p: PhotoBooth) => (p.datePhoto ? Date.parse(p.datePhoto) : null);
   // Par date de prise de vue, dans l'ordre choisi ; sans date en dernier (tri stable : l'ordre de Booth sinon)
   const choisies = visibles
-    .filter((p) => !f.type || typeBooth(p) === f.type)
+    .filter((p) => (!f.type || typeBooth(p) === f.type) && (!f.achetees || p.achetee))
     .sort((x, y) => {
       const a = instant(x);
       const b = instant(y);
@@ -344,6 +368,7 @@ export async function pageGalerie(
     page: f.page,
     parPage: PAR_PAGE_GALERIE,
     compteurs: { photo: visibles.filter((p) => !p.video).length, video: visibles.filter((p) => p.video).length, gif: 0 },
+    achetees: visibles.filter((p) => p.achetee).length,
     du: datees.length ? jourParis(new Date(Math.min(...datees))) : null,
     au: datees.length ? jourParis(new Date(Math.max(...datees))) : null,
     medias: choisies.slice((f.page - 1) * PAR_PAGE_GALERIE, f.page * PAR_PAGE_GALERIE).map((p) => versMediaBooth(g, p, base)),

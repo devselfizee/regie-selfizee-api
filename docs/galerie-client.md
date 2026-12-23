@@ -59,7 +59,7 @@ date passée). **La limite d'essais par IP est à tenir par la page** (elle conn
 codes de séance : par exemple 10 essais par quart d'heure. L'API ajoute un garde-fou global (2 000 essais toutes les
 10 minutes, puis 429).
 
-### `GET /souvenir/v1/galeries/:cle?page=1&type=photo|video|gif&ordre=recent|ancien`
+### `GET /souvenir/v1/galeries/:cle?page=1&type=photo|video|gif&ordre=recent|ancien&achetees=1`
 
 `404` clé inconnue, `410 GALERIE_INDISPONIBLE` galerie fermée, `502 BOOTH_INDISPONIBLE` si Booth ne répond pas.
 
@@ -68,11 +68,12 @@ codes de séance : par exemple 10 essais par quart d'heure. L'API ajoute un gard
   "galerie": { "titre": "Soirée de Noël 2026", "lieu": "Le Grand Salon", "ville": "Bordeaux", "code": "RAAB", "booth": false, "finLe": null },
   "total": 64, "page": 1, "parPage": 48,
   "compteurs": { "photo": 51, "video": 9, "gif": 4 },
+  "achetees": 12,
   "du": "2026-12-19", "au": "2026-12-20",
   "medias": [
     { "id": "…", "type": "photo", "prisLe": "2026-12-20T00:47:00.000Z",
       "vignette": "https://…?exp=…&sig=…", "ecran": "https://…", "telechargement": "https://…",
-      "partage": "1a.3f2c…e9.Xk2…" }
+      "partage": "1a.3f2c…e9.Xk2…", "achetee": true }
   ]
 }
 ```
@@ -82,6 +83,11 @@ codes de séance : par exemple 10 essais par quart d'heure. L'API ajoute un gard
   Jamais renvoyé avec une photo partagée seule : le code booth ouvre la galerie Booth (myevent.selfizee.fr).
 - `finLe` : dernier jour, seulement s'il tombe dans les 7 jours ; sinon `null` (rien à afficher).
 - `compteurs` : pour n'afficher que les filtres utiles (événement booth : jamais de GIF).
+- `achetee` / `achetees` / `achetees=1` (demande du 23/12 : voir les photos achetées, pas le prix) : média dont la
+  séance est payée, par la même règle que la galerie de la Régie (vraie vente du lieu reliée par le photo_uuid ou le
+  parcours, sinon rapprochée par la borne et l'heure ; booth : ventes du lieu reliées à la séance Booth). Jamais de
+  montant. `achetees` : nombre de médias achetés de l'événement, tous types ; `achetees=1` ne garde qu'eux (avec
+  `type`). Absent avec une photo partagée seule.
 - Ordre par défaut : les plus récentes d'abord. 48 médias par page : la page charge la suite en défilant.
 - `vignette` : JPEG d'environ 480 px de large ; `null` pour une vidéo de la Régie (montrer la vidéo elle-même,
   `preload="metadata"`). `ecran` : photo réduite à 1600 px, GIF et vidéo tels quels ; les vidéos acceptent les

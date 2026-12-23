@@ -12,15 +12,11 @@ import { lienPageSouvenir } from "../config-evenement/generation.js";
 import { photosCreneauBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import {
-  APRES_PAIEMENT_MS,
-  AVANT_PAIEMENT_MS,
-  cumulerVentes,
-  photoUuidsDesVentes,
-  rapprocherParHeure,
+  seancesPayees,
   SELECTION_VENTE_SEANCE,
-  VENTE_REELLE,
   venteAffichee,
   ventesDesSeances,
+  ventesParBorneEtHeure,
   type VenteDeSeance,
   type VenteSeance,
 } from "../lib/seancesVentes.js";
@@ -220,87 +216,6 @@ async function seancesImprimees(uuids: string[]): Promise<string[]> {
     prisma.parcours.findMany({ where: { photoUuid: { in: uuids }, tirages: { gt: 0 } }, select: { photoUuid: true }, distinct: ["photoUuid"] }),
   ]);
   return [...new Set([...medias, ...parcours].map((m) => m.photoUuid!))];
-}
-
-/**
- * Ventes des médias sans vente reliée à leur séance (ni photo_uuid envoyé avec la vente, ni parcours) : chaque vente
- * qui ne retrouve pas sa séance va au média de la même borne dont la prise de vue est la plus proche, dans
- * [paiement − 10 min, paiement + 1 min], choisi parmi tous les médias de la borne (pas seulement ceux des filtres :
- * la galerie, la fiche d'un média et la page Paiements font le même choix). Une séance à plusieurs médias (photo,
- * vidéo) : la vente vaut pour chacun. Clé : id du média ; `ventes` : ids des ventes rapprochées.
- */
-async function ventesParBorneEtHeure(
-  base: Prisma.MediaWhereInput,
-  payees: Map<string, VenteSeance>,
-  portee: Prisma.TransactionWhereInput
-): Promise<Map<bigint, { seance: VenteSeance; ventes: bigint[] }>> {
-  const resultat = new Map<bigint, { seance: VenteSeance; ventes: bigint[] }>();
-  const cibles = await prisma.media.findMany({
-    where: { AND: [base, { borneId: { not: null }, datePhoto: { not: null } }, { OR: [{ photoUuid: null }, { photoUuid: { notIn: [...payees.keys()] } }] }] },
-    select: { id: true, borneId: true, datePhoto: true },
-  });
-  if (!cibles.length) return resultat;
-  const bornes = [...new Set(cibles.map((m) => m.borneId!))];
-  const instants = cibles.map((m) => m.datePhoto!.getTime());
-  const ventes = await prisma.transaction.findMany({
-    where: {
-      ...portee,
-      ...VENTE_REELLE,
-      borneId: { in: bornes },
-      horodatage: { gte: new Date(Math.min(...instants) - APRES_PAIEMENT_MS), lte: new Date(Math.max(...instants) + AVANT_PAIEMENT_MS) },
-    },
-    select: SELECTION_VENTE_SEANCE,
-    orderBy: { horodatage: "asc" },
-  });
-  if (!ventes.length) return resultat;
-  // Une vente reliée à sa séance (photo_uuid ou parcours) dont la séance a un média est déjà à sa place : pas de rapprochement
-  const seanceDe = await photoUuidsDesVentes(ventes);
-  const seancesVues = [...new Set(seanceDe.values())];
-  const avecMedia = new Set(
-    seancesVues.length ? (await prisma.media.findMany({ where: { photoUuid: { in: seancesVues } }, select: { photoUuid: true }, distinct: ["photoUuid"] })).map((m) => m.photoUuid!) : []
-  );
-  const libres = ventes.filter((v) => !avecMedia.has(seanceDe.get(v.id) ?? ""));
-  if (!libres.length) return resultat;
-  const paiements = libres.map((v) => v.horodatage.getTime());
-  const payes = [...new Set([...payees.keys(), ...avecMedia])];
-  const candidats = (
-    await prisma.media.findMany({
-      where: {
-        borneId: { in: bornes },
-        datePhoto: { gte: new Date(Math.min(...paiements) - AVANT_PAIEMENT_MS), lte: new Date(Math.max(...paiements) + APRES_PAIEMENT_MS) },
-        OR: [{ photoUuid: null }, { photoUuid: { notIn: payes } }],
-      },
-      select: { id: true, borneId: true, datePhoto: true, photoUuid: true },
-    })
-  ).map((m) => ({ id: m.id, borneId: m.borneId!, instant: m.datePhoto!.getTime(), photoUuid: m.photoUuid }));
-  const choix = rapprocherParHeure(
-    libres.map((v) => ({ cle: v, borneId: v.borneId, instant: v.horodatage.getTime() })),
-    candidats
-  );
-  const parMedia = new Map<bigint, typeof libres>();
-  for (const [v, m] of choix) {
-    for (const c of m.photoUuid ? candidats.filter((x) => x.photoUuid === m.photoUuid) : [m]) parMedia.set(c.id, [...(parMedia.get(c.id) ?? []), v]);
-  }
-  const voulus = new Set(cibles.map((m) => m.id));
-  for (const [id, vs] of parMedia) {
-    const seance = cumulerVentes(
-      vs.map((v) => ({ ...v, cle: 0 })),
-      true
-    ).get(0);
-    if (voulus.has(id) && seance) resultat.set(id, { seance, ventes: vs.map((v) => v.id) });
-  }
-  return resultat;
-}
-
-/**
- * Séances payées des médias, par photo_uuid : ventes acceptées, débitées et réelles (hors cartes de test), reliées à la
- * séance par le photo_uuid envoyé avec la vente ou par le parcours de la séance. Une séance à 0 € (gratuite, code à
- * 100 %, sans moyen de paiement) n'est pas payée (retour du 13/11 : « Payée · 0,00 € ») ; une tentative sans réponse
- * du terminal non plus.
- */
-async function seancesPayees(uuids: string[], portee: Prisma.TransactionWhereInput): Promise<Map<string, VenteSeance>> {
-  const ventes = await ventesDesSeances(uuids, { ...portee, ...VENTE_REELLE });
-  return cumulerVentes(ventes.map((v) => ({ ...v, cle: v.photoUuid })));
 }
 
 async function versClient(m: MediaListe) {

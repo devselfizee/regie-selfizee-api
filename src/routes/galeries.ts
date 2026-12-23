@@ -256,9 +256,14 @@ const pageSchema = z.object({
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   type: z.enum(["photo", "video", "gif"]).optional(),
   ordre: z.enum(["recent", "ancien"]).default("recent"),
+  // Seulement les médias achetés (demande du 23/12)
+  achetees: z
+    .enum(["1", "0"])
+    .optional()
+    .transform((v) => v === "1"),
 });
 
-// GET /souvenir/v1/galeries/:cle?page=&type=&ordre= — l'événement et une page de médias, en URLs signées (6 h)
+// GET /souvenir/v1/galeries/:cle?page=&type=&ordre=&achetees=1 — l'événement et une page de médias, en URLs signées (6 h)
 galeriesPubliquesRouter.get(
   "/galeries/:cle",
   serveurSouvenir,

@@ -388,17 +388,26 @@ export const photoDeBooth = (p: z.infer<typeof photoBoothSchema>) => ({
   test: p.test,
 });
 
+/**
+ * Photos vendues parmi des photos d'un code booth (galerie de la Régie et galerie client) : vraies ventes du lieu reliées
+ * à leur séance. Les séances dont la borne n'a pas envoyé le photo_uuid sont d'abord reliées par l'heure. Rend les
+ * identifiants tels que Booth les donne ; comparés sous la forme de la Régie.
+ */
+export async function photosVenduesBooth(code: string, lieuId: number, photos: z.infer<typeof photoBoothSchema>[]): Promise<Set<string>> {
+  await lierPhotosAuxParcours(code, photos);
+  const avecUuid = photos.filter((p): p is typeof p & { uuid: string } => !!p.uuid);
+  if (!avecUuid.length) return new Set();
+  const vendues = new Set((await ventesDesSeances(avecUuid.map((p) => forme(p.uuid)), { ...VENTE_REELLE, lieuId })).map((v) => v.photoUuid));
+  return new Set(avecUuid.filter((p) => vendues.has(forme(p.uuid))).map((p) => p.uuid));
+}
+
 export async function photosCreneauBooth(lieuId: number, c: CreneauBooth, f: { du?: string; au?: string; page: number }) {
   const { du, au, bornes } = await perimetreCreneauBooth(lieuId, c, f);
   const vide = { total: 0, page: f.page, parPage: PAR_PAGE_BOOTH, du: du ?? null, au: au ?? null, bornes: [] as string[], photos: [] };
   if (!bornes.length) return vide;
 
   const liste = await listePhotosBooth({ code: c.code, bornes, du, au, page: f.page, parPage: PAR_PAGE_BOOTH });
-  // Séances dont la borne n'a pas envoyé le photo_uuid : reliées ici par l'heure, avant de chercher leurs ventes
-  await lierPhotosAuxParcours(c.code, liste.photos);
-  // Identifiants de Booth comparés sous la forme de la Régie
-  const uuids = liste.photos.map((p) => p.uuid).filter((u): u is string => !!u).map(forme);
-  const vendues = new Set(uuids.length ? (await ventesDesSeances(uuids, { ...VENTE_REELLE, lieuId })).map((v) => v.photoUuid) : []);
+  const vendues = await photosVenduesBooth(c.code, lieuId, liste.photos);
   return {
     total: liste.total,
     page: f.page,
@@ -408,7 +417,7 @@ export async function photosCreneauBooth(lieuId: number, c: CreneauBooth, f: { d
     bornes,
     photos: liste.photos.map((p) => ({
       ...photoDeBooth(p),
-      vendue: !!p.uuid && vendues.has(forme(p.uuid)),
+      vendue: !!p.uuid && vendues.has(p.uuid),
       lienBooth: p.uuid ? lienBooth({ code: c.code, photoUuid: p.uuid }) : null,
     })),
   };
