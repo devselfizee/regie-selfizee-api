@@ -3,13 +3,15 @@ import { prisma } from "../lib/prisma.js";
 import { jourEtHeureLocaux } from "../lib/temps.js";
 import { identifiantSeance } from "../synchro-pikcloud/json-seance.js";
 import { sha256Payload } from "./journal.js";
-import { sansChamps11, type LotParcoursJson, type ParcoursJson } from "./validation.js";
+import { nbChampsAvenant3, sansChamps11, sansChampsAvenant3, type LotParcoursJson, type ParcoursJson } from "./validation.js";
 
 // Parcours invité (avenant du 26/10/2026) : une séance du kit nightlife, vente ou pas.
 // Mêmes règles que les ventes : (borne, parcours_id) unique ; renvoi identique = doublon,
 // contenu différent = CONFLIT_DOUBLON (l'original est gardé) ; lieu = affectation au début de la séance.
 // Schéma 1.1 (avenant n° 2 du 10/11/2026) : un parcours renvoyé avec reconstitue: true, dont l'original n'a aucun
 // champ 1.1 et dont les champs 1.0 sont identiques, complète l'original (compté dans « enrichis »).
+// Avenant n° 3 (23/12/2026) : un renvoi qui ne diffère que par les temps au terminal et la cause d'un refus
+// (invite, carte, cause, enregistrement.duree_ms des passages) complète l'original s'il en apporte plus.
 
 export interface ResultatLotParcours {
   import_id: string;
@@ -78,7 +80,13 @@ export async function ingererLotParcours(
     const c = candidats.get(e.parcoursId)!;
     const original = e.brut as unknown as ParcoursJson;
     if (canonique(e.brut) === canonique(c.p)) doublons++;
-    else if (c.p.reconstitue === true && canonique(sansChamps11(original)) === canonique(original) && canonique(sansChamps11(c.p)) === canonique(original)) {
+    else if (canonique(sansChampsAvenant3(original)) === canonique(sansChampsAvenant3(c.p))) {
+      // Même parcours : on garde la version la plus complète
+      if (nbChampsAvenant3(c.p) > nbChampsAvenant3(original)) {
+        await prisma.parcours.update({ where: { id: e.id }, data: { ...champs11(c.p), brut: c.p as unknown as Prisma.InputJsonValue } });
+        enrichis++;
+      } else doublons++;
+    } else if (c.p.reconstitue === true && canonique(sansChamps11(original)) === canonique(original) && canonique(sansChamps11(c.p)) === canonique(original)) {
       await prisma.parcours.update({ where: { id: e.id }, data: { ...champs11(c.p), brut: c.p as unknown as Prisma.InputJsonValue } });
       enrichis++;
     } else erreurs.push({ index: c.index, parcours_id: e.parcoursId, code: "CONFLIT_DOUBLON", message: `parcours_id déjà reçu (#${e.id}) avec un contenu différent : non écrasé` });

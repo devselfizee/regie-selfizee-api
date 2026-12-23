@@ -83,6 +83,11 @@
         "reconstitue": { "type": "boolean", "description": "1.1 : parcours déjà envoyé en 1.0, complété après coup par la borne." }
       }
     },
+    "causeRefus": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,39}$",
+      "description": "Avenant n° 3 (23/12/2026) : famille de la cause d'un refus (carte_expiree, carte_mal_lue, carte_non_acceptee, carte_refusee, code_faux, auth_porteur, banque_refus, carte_test, banque_injoignable, indisponible, terminal_pas_pret, annule_terminal). Ouverte : une valeur peut s'ajouter."
+    },
     "passages": {
       "type": "array",
       "description": "1.1 : un objet par passage au terminal, dans l'ordre (appui sur Payer, ou « +1 » pour l'upsell). Parcours reconstitué : demande, le et essais peuvent manquer.",
@@ -96,6 +101,9 @@
           "demande": { "$ref": "#/$defs/horodatage" },
           "envoi": { "$ref": "#/$defs/horodatage" },
           "reponse": { "$ref": "#/$defs/horodatage" },
+          "invite": { "$ref": "#/$defs/horodatage", "description": "Avenant n° 3 (23/12/2026) : le terminal affiche « Présentez carte »." },
+          "carte": { "$ref": "#/$defs/horodatage", "description": "Avenant n° 3 : premier écran après l'invite qui n'est pas le verdict (carte lue). Peut manquer." },
+          "cause": { "$ref": "#/$defs/causeRefus" },
           "statut": { "enum": ["accepte", "refuse", "annule", "expire", "inconnu"] },
           "duree_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
           "renvoi": { "type": "boolean" },
@@ -106,7 +114,8 @@
             "properties": {
               "statut": { "enum": ["fait", "abandonne", "inconnu"] },
               "le": { "$ref": "#/$defs/horodatage" },
-              "essais": { "type": "integer", "minimum": 1, "maximum": 10 }
+              "essais": { "type": "integer", "minimum": 1, "maximum": 10 },
+              "duree_ms": { "type": "integer", "minimum": 0, "maximum": 600000, "description": "Avenant n° 3 : du départ de la première demande d'enregistrement à son verdict, essais compris." }
             }
           }
         }

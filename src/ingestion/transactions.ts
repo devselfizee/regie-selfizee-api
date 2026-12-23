@@ -113,6 +113,7 @@ export const completer = (
   si("codeRemise", e.codeRemise, c.t.code_remise ? normaliserCode(c.t.code_remise) : undefined);
   si("codeUtilisationId", e.codeUtilisationId, c.t.code_utilisation_id);
   si("carteUtilisationId", e.carteUtilisationId, c.t.carte_utilisation_id);
+  si("causeRefus", e.causeRefus, c.statut === "REFUSEE" ? c.t.cause_refus : undefined);
   si("moduleId", e.moduleId, moduleId);
   si("produitLibelle", e.produitLibelle, c.t.produit.libelle);
   // Un moyen devenu connu rend la vente rapprochable (sauf si elle est déjà rapprochée)
@@ -320,6 +321,8 @@ export async function ingererLotTransactions(
         codeRemise: c.t.code_remise ? normaliserCode(c.t.code_remise) : null,
         codeUtilisationId: c.t.code_utilisation_id ?? null,
         carteUtilisationId: c.t.carte_utilisation_id ?? null,
+        // Avenant ventes n° 5 : famille de la cause d'un refus (carte, banque, ou technique de notre côté)
+        causeRefus: c.statut === "REFUSEE" ? (c.t.cause_refus ?? null) : null,
         test: estTest(c.t.carte_derniers_chiffres ?? c.t.carte_fin),
         produitCode: c.t.produit.code,
         produitLibelle: c.t.produit.libelle ?? null,

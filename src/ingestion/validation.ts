@@ -72,6 +72,8 @@ export interface TransactionJson {
   code_utilisation_id?: string;
   /** utilisation_id envoyé à /cartes/utiliser pour cette vente (carte sans contact du lieu, avenant du 23/11/2026) */
   carte_utilisation_id?: string;
+  /** Famille de la cause d'un refus (avenant ventes n° 5, 23/12/2026) ; avec « refuse » seulement */
+  cause_refus?: string;
   produit: { code: string; libelle?: string; nb_tirages: number };
 }
 
@@ -138,10 +140,40 @@ export interface PassageTerminalJson {
   demande?: string;
   envoi?: string;
   reponse?: string;
+  /** Avenant n° 3 (23/12/2026) : « Présentez carte » affiché, puis carte lue (peut manquer) */
+  invite?: string;
+  carte?: string;
+  /** Avenant n° 3 : famille de la cause, passage refusé seulement */
+  cause?: string;
   statut: "accepte" | "refuse" | "annule" | "expire" | "inconnu";
+  /** De l'envoi au verdict : temps de l'invité compris (« Payer → verdict ») */
   duree_ms?: number;
   renvoi?: boolean;
-  enregistrement?: { statut: "fait" | "abandonne" | "inconnu"; le?: string; essais?: number };
+  enregistrement?: { statut: "fait" | "abandonne" | "inconnu"; le?: string; essais?: number; duree_ms?: number };
+}
+
+/** Champs de l'avenant n° 3 dans les passages (temps au terminal, cause d'un refus) : un renvoi qui les ajoute complète */
+const CHAMPS_PASSAGE_AV3 = ["invite", "carte", "cause"] as const;
+export function sansChampsAvenant3(p: ParcoursJson): ParcoursJson {
+  const passage = (x: PassageTerminalJson): PassageTerminalJson => {
+    const r = { ...x } as Record<string, unknown>;
+    for (const c of CHAMPS_PASSAGE_AV3) delete r[c];
+    if (x.enregistrement) {
+      const { duree_ms: _d, ...e } = x.enregistrement;
+      r.enregistrement = e;
+    }
+    return r as unknown as PassageTerminalJson;
+  };
+  const bloc = <T extends { passages?: PassageTerminalJson[] }>(b: T): T => (b.passages ? { ...b, passages: b.passages.map(passage) } : b);
+  return { ...p, ...(p.paiement && { paiement: bloc(p.paiement) }), ...(p.upsell && { upsell: bloc(p.upsell) }) };
+}
+
+/** Nombre de champs de l'avenant n° 3 présents : un renvoi n'en retire jamais */
+export function nbChampsAvenant3(p: ParcoursJson): number {
+  return [...(p.paiement?.passages ?? []), ...(p.upsell?.passages ?? [])].reduce(
+    (n, x) => n + CHAMPS_PASSAGE_AV3.filter((c) => x[c] !== undefined).length + (x.enregistrement?.duree_ms !== undefined ? 1 : 0),
+    0
+  );
 }
 
 /** Le parcours sans ses champs 1.1 : ce qu'une version reconstituée doit avoir en commun avec l'original */

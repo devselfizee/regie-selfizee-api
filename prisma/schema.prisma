@@ -706,6 +706,8 @@ model Transaction {
   codeUtilisationId  String?       @map("code_utilisation_id") @db.VarChar(128)
   // utilisation_id envoyé à /cartes/utiliser pour cette vente (carte sans contact du lieu, avenant du 23/11/2026)
   carteUtilisationId String?       @map("carte_utilisation_id") @db.VarChar(128)
+  // Vente refusée : famille de la cause (avenant ventes n° 5, 23/12/2026), ex. banque_injoignable, code_faux ; liste ouverte
+  causeRefus         String?       @map("cause_refus") @db.VarChar(40)
   // Payée avec une carte de test (CarteTest) : hors chiffres réels (agrégats, stats, commissions, exports)
   test               Boolean       @default(false)
 

@@ -244,6 +244,11 @@
           "minLength": 1,
           "maxLength": 128,
           "description": "utilisation_id envoyé à /cartes/utiliser pour cette vente : la carte sans contact du lieu qui l'a payée (debite) ou offerte (offert), avenant du 23/11/2026."
+        },
+        "cause_refus": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "description": "Avec « refuse » : famille de la cause du refus (avenant ventes n° 5, 23/12/2026), même liste que la cause d'un passage du parcours ; ouverte, une valeur peut s'ajouter. motif reste banque."
         }
       },
       "dependentRequired": {
