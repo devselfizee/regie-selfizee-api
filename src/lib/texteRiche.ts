@@ -21,3 +21,17 @@ export function nettoyerTexteRiche(html: string | null | undefined): string | nu
   const vide = t.replace(/<[^>]*>|&nbsp;|\s/g, "") === "";
   return vide ? null : t.slice(0, 20_000);
 }
+
+/** Texte brut d'un corps HTML (version texte du mail). */
+export const versTexte = (html: string) =>
+  html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|table)>/gi, "\n\n")
+    .replace(/<\/(li|tr)>/gi, "\n")
+    .replace(/<li>/gi, "• ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n))).replace(/&amp;/g, "&")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();

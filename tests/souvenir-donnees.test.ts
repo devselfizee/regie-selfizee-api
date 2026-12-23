@@ -545,12 +545,18 @@ describe("mails de la page souvenir (Mailjet simulé)", () => {
       lieu: "Bar", ville: "", date: new Date("2026-10-19T21:42:00Z"), page: "https://p.test/p/X", instagram: "https://i.test", facebook: "https://f.test",
       hashtag: "@selfizee", avecGif: false, pied: { logo: "https://p.test/selfizee.png", viePrivee: "https://p.test/vie-privee", raison: "r" },
     };
-    const m = mailLivraison({ ...base, sujet: "Merci d'être venu à {{lieu}}\n!", message: "Belle soirée à {{ lieu }} <3\nÀ bientôt." });
+    const m = mailLivraison({ ...base, sujet: "Merci d'être venu à {{lieu}}\n!", message: "Belle soirée à {{ lieu }} &lt;3<br>À bientôt." });
     expect(m.sujet).toBe("Merci d'être venu à Bar !");
     expect(m.html).toContain("Belle soirée à Bar &lt;3<br>À bientôt.");
     expect(m.texte).toContain("Belle soirée à Bar <3\nÀ bientôt.");
     expect(m.html).toContain("Ta photo est en pièce jointe.");
-    const habituel = mailLivraison({ ...base, sujet: " ", message: null });
+    // Texte riche : mise en forme gardée, le reste retiré ; un nom de lieu avec des chevrons reste du texte
+    const riche = mailLivraison({ ...base, lieu: "<i>Bar</i>", message: "<p>Merci <b onclick=\"x()\">à tous</b> de {{lieu}} !</p><script>alert(1)</script><ul><li><u>un</u></li></ul>" });
+    expect(riche.html).toContain('<p style="margin:0 0 10px;">Merci <b>à tous</b> de &lt;i&gt;Bar&lt;/i&gt; !</p>');
+    expect(riche.html).toContain("<li><u>un</u></li>");
+    expect(riche.html).not.toMatch(/script|onclick|alert/);
+    expect(riche.texte).toContain("Merci à tous de <i>Bar</i> !\n\n• un");
+    const habituel = mailLivraison({ ...base, sujet: " ", message: "<p><br></p>" });
     expect(habituel.sujet).toBe("Ta photo de Bar est là");
     expect(habituel.html).toBe(mailLivraison(base).html);
   });

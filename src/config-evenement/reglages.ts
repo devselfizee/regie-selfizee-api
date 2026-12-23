@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { erreursGrille, GRILLE_DEFAUT, grilleSchema, type Grille } from "../tarifs/grille.js";
+import { nettoyerTexteRiche } from "../lib/texteRiche.js";
 
 // Réglages de l'événement d'un lieu (CDC page souvenir § 13) : ce que l'exploitant saisit
 // dans la fiche événement. Montants en centimes ; le config.json de la borne les veut en euros.
@@ -106,7 +107,8 @@ export const reglagesSchema = z
           actif: z.boolean().default(false),
           moment: z.enum(MOMENTS_MAIL).default("apres"),
           sujet: facultatif(z.string().trim().max(150)),
-          message: facultatif(z.string().trim().max(600)),
+          // Texte riche (gras, italique, souligné, listes), comme les mails RGPD des Paramètres : nettoyé à chaque lecture
+          message: z.string().max(5000).nullable().optional().transform((v) => nettoyerTexteRiche(v)),
         })
         .default(ENVOI_MAIL_DEFAUT),
     }),
