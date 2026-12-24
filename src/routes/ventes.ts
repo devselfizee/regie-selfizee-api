@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import type { ReadableStream as FluxWeb } from "node:stream/web";
 import { Router } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
@@ -11,7 +13,8 @@ import { sha256Payload } from "../ingestion/journal.js";
 import { urlPhoto } from "../lib/photos.js";
 import { apercusParBorneEtHeure, apercusSeances, raisonsSansPhoto } from "../lib/apercusMedias.js";
 import { lienPageSouvenir } from "../config-evenement/generation.js";
-import { lienBooth, raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
+import { boothLisible, fichierBoothDeVente, lienBooth, raisonBooth, seancesBooth, vignetteBooth, type SeanceBooth } from "../lib/photosBooth.js";
+import { depuisBooth, nomDatePhoto, nomFichierBooth, typeFichierBooth } from "../lib/relaisBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import { codesDesVentes, libelleRemise, normaliserCode, seanceDeVente, seancesPossibles } from "../codes/codes.js";
 import { coteRefus, passageDeVente, passagesDuParcours, tempsPassage } from "../stats/tempsTerminal.js";
@@ -213,6 +216,35 @@ ventesRouter.get(
   })
 );
 
+// GET /api/ventes/:id/photo-booth — la photo d'une vente d'événement booth, en pièce jointe (bouton « Télécharger » du
+// récap, retour du 24/12/2026). Le fichier d'origine est relayé depuis Booth, où la photo reste : rien n'est copié.
+// Comme le téléchargement d'un média de la Régie : droit de voir les photos, vente dans le périmètre.
+ventesRouter.get(
+  "/:id/photo-booth",
+  requirePerm("medias.view"),
+  asynchrone<UtilisateurRequest>(async (req, res) => {
+    const v = /^\d+$/.test(String(req.params.id))
+      ? await prisma.transaction.findFirst({
+          where: { AND: [{ id: BigInt(String(req.params.id)) }, perimetreVentes(req)] },
+          select: { id: true, borneId: true, transactionIdModule: true, pikcloudUuid: true, statut: true },
+        })
+      : null;
+    const fichier = v && v.statut !== "REMBOURSEE" ? await fichierBoothDeVente(v) : null;
+    if (!fichier) throw new HttpError(404, "PHOTO_INTROUVABLE", "Cette photo n'a pas été retrouvée chez Booth.");
+    const r = await depuisBooth(fichier.url, res, {});
+    const { type, ext } = typeFichierBooth(r, fichier.url, fichier.video);
+    res.setHeader("Content-Type", type);
+    res.setHeader("Cache-Control", "private, no-store");
+    const taille = r.headers.get("content-length");
+    if (taille) res.setHeader("Content-Length", taille);
+    res.setHeader("Content-Disposition", `attachment; filename="${nomFichierBooth(fichier.code, nomDatePhoto(fichier.datePhoto), ext)}"`);
+    if (!r.body) return res.end();
+    Readable.fromWeb(r.body as FluxWeb<Uint8Array>)
+      .on("error", () => res.destroy())
+      .pipe(res);
+  })
+);
+
 // GET /api/ventes/:id — récapitulatif d'une commande : le paiement, les autres paiements de la séance
 // (« +1 pour un pote »), les remboursements, la photo et le parcours de l'invité
 ventesRouter.get(
@@ -318,6 +350,8 @@ ventesRouter.get(
       // Événement booth : la photo est chez Booth, sa page s'ouvre par « Voir chez Booth »
       photoBooth: !!booth,
       lienBooth: booth ? lienBooth(booth) : null,
+      // Le fichier peut être demandé à Booth (GET /:id/photo-booth) : photo retrouvée, lecture de Booth configurée
+      photoBoothTelechargeable: !!booth?.photoUuid && boothLisible(),
       raisonSansPhoto,
       carteTest: v.test ? (carteTest?.nom ?? "Carte de test") : null,
       codesUtilises: codesRemise,

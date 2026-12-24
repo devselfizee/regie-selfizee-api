@@ -293,6 +293,45 @@ export async function listePhotosBooth(p: { code: string; bornes: string[]; du?:
   return corps.data;
 }
 
+/** La lecture des listes de Booth est-elle configurée (adresse et secret) ? */
+export const boothLisible = () => !!racineBooth() && !!process.env.BOOTH_API_TOKEN?.trim();
+
+/** Écart toléré entre l'heure de la photo chez Booth et les bornes du parcours */
+const MARGE_SEANCE_MS = 10 * 60_000;
+
+/**
+ * Le fichier d'origine de la photo d'une vente d'événement booth (`url_photo` chez Booth), pour le télécharger depuis le
+ * récap de la commande (retour du 24/12/2026) : relu dans la liste de Booth (secret) par le code, la borne et la
+ * période du parcours, reconnu par son photo_uuid. null : pas une séance booth, photo inconnue de Booth, ou sans
+ * adresse. Booth en panne ou pas configuré : l'erreur de listePhotosBooth.
+ */
+export async function fichierBoothDeVente(v: { id: bigint; borneId: number; transactionIdModule: string; pikcloudUuid: string | null }) {
+  const s = (await seancesBooth([v])).get(v.id);
+  if (!s?.photoUuid) return null;
+  const [parcours, borne] = await Promise.all([
+    prisma.parcours.findMany({
+      where: { borneId: v.borneId, parcoursId: { in: seancesPossibles(v.transactionIdModule) } },
+      select: { borneId: true, parcoursId: true, debut: true, fin: true },
+    }),
+    prisma.borne.findUnique({ where: { id: v.borneId }, select: { identifiant: true } }),
+  ]);
+  const p = parcoursDeVente(new Map(parcours.map((x) => [cle(x), x])), v);
+  if (!p || !borne) return null;
+  const du = heureBooth(new Date(p.debut.getTime() - MARGE_SEANCE_MS));
+  const au = heureBooth(new Date(p.fin.getTime() + MARGE_SEANCE_MS));
+  const uuid = forme(s.photoUuid);
+  for (let page = 1; page <= PAGES_MAX_BOOTH; page++) {
+    const l = await listePhotosBooth({ code: s.code, bornes: [borne.identifiant], du, au, page, parPage: PAR_PAGE_MAX_BOOTH });
+    const photo = l.photos.find((x) => !!x.uuid && forme(x.uuid) === uuid);
+    if (photo) {
+      if (!photo.url_photo || !/^https?:\/\//i.test(photo.url_photo)) return null;
+      return { code: s.code, url: photo.url_photo, video: photo.type_media === "video", datePhoto: instantDeBooth(photo.date_photo) };
+    }
+    if (l.photos.length < PAR_PAGE_MAX_BOOTH || page * PAR_PAGE_MAX_BOOTH >= l.total) break;
+  }
+  return null;
+}
+
 /** Pages de 100 lues au plus pour la galerie client d'un événement booth (10 000 photos) */
 const PAGES_MAX_GALERIE = 100;
 /** Pages demandées à Booth en même temps */

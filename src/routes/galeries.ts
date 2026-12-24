@@ -8,6 +8,7 @@ import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
 import { Limiteur } from "../lib/limiteur.js";
 import { envoyerEmail } from "../lib/envoi.js";
+import { BOOTH_INDISPONIBLE, depuisBooth, nomFichierBooth, typeFichierBooth } from "../lib/relaisBooth.js";
 import { cheminAbsolu, extensionDuChemin, mimeDe } from "../lib/stockage.js";
 import { verifierAccesLieu, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm } from "../middleware/permissions.js";
@@ -353,37 +354,9 @@ galeriesPubliquesRouter.get(
 
 // ─── Fichiers d'un événement booth, relayés depuis Booth ───
 
-/** En-têtes du fichier reçus de Booth en 15 s au plus */
-const DELAI_ENTETES_BOOTH_MS = 15_000;
 /** Photo lue en entier (pour la réduire) en 30 s au plus */
 const DELAI_PHOTO_BOOTH_MS = 30_000;
 const TAILLE_MAX_PHOTO_BOOTH = 50 * 1024 * 1024;
-const EXTENSIONS_CONNUES = new Set(["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov"]);
-const EXTENSION_DU_TYPE: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "video/mp4": "mp4", "video/quicktime": "mov" };
-const BOOTH_INDISPONIBLE = () => new HttpError(502, "BOOTH_INDISPONIBLE", "Booth ne répond pas : ce fichier ne peut pas être lu pour l'instant.");
-
-/**
- * Le fichier chez Booth : adresse publique, sans aucun secret. Abandonné si le visiteur s'en va ; 404 si Booth ne l'a
- * plus, 502 s'il ne répond pas. `range` : transmis tel quel (reprise d'un téléchargement, lecture d'une vidéo).
- */
-async function depuisBooth(url: string, res: Response, o: { range?: string; delaiTotalMs?: number }) {
-  const visiteur = new AbortController();
-  res.on("close", () => visiteur.abort());
-  const entetesRecues = new AbortController();
-  const minuteur = setTimeout(() => entetesRecues.abort(), DELAI_ENTETES_BOOTH_MS);
-  const signaux = [visiteur.signal, entetesRecues.signal, ...(o.delaiTotalMs ? [AbortSignal.timeout(o.delaiTotalMs)] : [])];
-  let r: Awaited<ReturnType<typeof fetch>>;
-  try {
-    r = await fetch(url, { headers: o.range ? { Range: o.range } : {}, signal: AbortSignal.any(signaux) });
-  } catch {
-    throw BOOTH_INDISPONIBLE();
-  } finally {
-    clearTimeout(minuteur);
-  }
-  if (r.status === 404 || r.status === 410) throw new HttpError(404, "INTROUVABLE");
-  if (r.status !== 200 && r.status !== 206) throw BOOTH_INDISPONIBLE();
-  return r;
-}
 
 // GET /souvenir/v1/galeries/b/:id/:source/:format?exp=&sig= — un fichier d'un événement booth, relayé depuis Booth.
 // Son adresse chez Booth est dans le chemin signé (galeries/galerie.ts, cheminBooth) : la route ne relaie que ce que la
@@ -421,17 +394,14 @@ galeriesPubliquesRouter.get(
     const r = await depuisBooth(source.u, res, { range });
     // Le début du fichier compte un téléchargement ; les morceaux suivants (Range) non
     if (!range || /^bytes=0-/.test(range)) await prisma.galerieClient.update({ where: { id: g.id }, data: { telechargements: { increment: 1 } } });
-    const type = r.headers.get("content-type")?.split(";")[0].trim().toLowerCase() || (source.v ? "video/mp4" : "image/jpeg");
-    const extUrl = extensionDuChemin(new URL(source.u).pathname);
-    const ext = EXTENSIONS_CONNUES.has(extUrl) ? extUrl : (EXTENSION_DU_TYPE[type] ?? (source.v ? "mp4" : "jpg"));
-    const code = (ev?.code ?? "booth").replace(/[^A-Za-z0-9-]/g, "");
+    const { type, ext } = typeFichierBooth(r, source.u, source.v);
     entetes(res, type, req.query.exp);
     res.status(r.status);
     for (const h of ["content-length", "content-range", "accept-ranges"]) {
       const v = r.headers.get(h);
       if (v) res.setHeader(h, v);
     }
-    res.setHeader("Content-Disposition", `attachment; filename="selfizee-${code}-${source.d ?? "photo"}.${ext}"`);
+    res.setHeader("Content-Disposition", `attachment; filename="${nomFichierBooth(ev?.code, source.d, ext)}"`);
     if (!r.body) return res.end();
     Readable.fromWeb(r.body as FluxWeb<Uint8Array>)
       .on("error", () => res.destroy())

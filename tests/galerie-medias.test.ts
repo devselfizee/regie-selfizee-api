@@ -526,6 +526,57 @@ describe("galerie : créneau booth", () => {
     expect(appels).toHaveLength(0);
   });
 
+  // Bouton « Télécharger » du récap d'une commande (retour du 24/12) : le fichier d'origine, relayé depuis Booth
+  it("récap d'une vente booth : la photo se télécharge, retrouvée chez Booth par la borne et l'heure puis relayée ; droits, périmètre, photo absente", async () => {
+    const id = await venteId("S12-20261105-BTH001-1");
+    const photo = (uuid: string, fichier: string) => ({
+      uuid, borne: "S12", date_photo: "2026-11-05 22:15:12", type_media: "photo", url_photo: `https://cdn.exemple.fr/${fichier}`, url_vignette: null, count_print: 1, test: false,
+    });
+    let lus: URL[] = [];
+    const booth = (photos: unknown[]) => {
+      lus = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const u = new URL(url);
+          lus.push(u);
+          if (u.pathname === "/api/regie/photos") return new Response(JSON.stringify({ total: photos.length, page: 1, par_page: 100, photos }));
+          if (u.href === "https://cdn.exemple.fr/1.jpg") return new Response(new Uint8Array(photoJpeg), { headers: { "Content-Type": "image/jpeg", "Content-Length": String(photoJpeg.length) } });
+          return new Response("absent", { status: 404 });
+        })
+      );
+    };
+    const comptable = "app.access,pages.lieux.view,lieux.view_own,paiements.view";
+
+    booth([photo("aaaa".repeat(16), "autre.jpg"), photo(empreinte, "1.jpg")]);
+    expect((await admin.get(`/api/ventes/${id}`).expect(200)).body).toMatchObject({ photoBooth: true, photoBoothTelechargeable: true });
+    expect(lus).toHaveLength(0);
+
+    const r = await en("alice@test.fr", `${comptable},medias.view`).get(`/api/ventes/${id}/photo-booth`).expect(200);
+    expect(r.headers["content-type"]).toBe("image/jpeg");
+    expect(r.headers["content-disposition"]).toBe('attachment; filename="selfizee-LIBM-2026_11_05_22_15_12.jpg"');
+    expect(Buffer.compare(r.body, photoJpeg)).toBe(0);
+    // Liste demandée sur la période du parcours (22:14 → 22:16, heure de Paris), à 10 minutes près, puis le fichier
+    expect(lus.map((u) => `${u.origin}${u.pathname}`)).toEqual(["https://booth.exemple.fr/api/regie/photos", "https://cdn.exemple.fr/1.jpg"]);
+    expect(Object.fromEntries(lus[0].searchParams)).toEqual({ code: "LIBM", bornes: "S12", du: "2026-11-05 22:04:00", au: "2026-11-05 22:26:00", page: "1", par_page: "100" });
+
+    // Sans le droit de voir les photos : refusé ; vente d'un lieu hors du périmètre : introuvable. Rien n'est demandé à Booth
+    booth([photo(empreinte, "1.jpg")]);
+    await en("alice@test.fr", comptable).get(`/api/ventes/${id}/photo-booth`).expect(403);
+    await en("bob@test.fr", `${comptable},medias.view`).get(`/api/ventes/${id}/photo-booth`).expect(404);
+    expect(lus).toHaveLength(0);
+
+    // Photo que Booth n'a pas (ou plus) dans sa liste, ou dont le fichier a disparu
+    booth([photo("aaaa".repeat(16), "autre.jpg")]);
+    expect((await admin.get(`/api/ventes/${id}/photo-booth`).expect(404)).body.error).toBe("PHOTO_INTROUVABLE");
+    booth([photo(empreinte, "disparu.jpg")]);
+    await admin.get(`/api/ventes/${id}/photo-booth`).expect(404);
+
+    // Lecture de Booth pas configurée : le récap ne propose pas le téléchargement
+    delete process.env.BOOTH_API_TOKEN;
+    expect((await admin.get(`/api/ventes/${id}`).expect(200)).body).toMatchObject({ photoBooth: true, photoBoothTelechargeable: false });
+  });
+
   // La borne (logiciel 2.0) n'envoie pas toujours le photo_uuid d'une séance booth (C95, LIBM, 06/12/2026) : retrouvé chez
   // Booth par la borne et l'heure du parcours, puis gardé dans le parcours
   const seanceSansUuid = async (code: string, debut: string, secondes: number) => {

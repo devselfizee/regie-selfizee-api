@@ -1,12 +1,11 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { TZDate } from "@date-fns/tz";
-import { format } from "date-fns";
 import { z } from "zod";
 import { Prisma, type GalerieClient } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { HttpError } from "../lib/http.js";
-import { FUSEAU_METIER, jourEtHeureLocaux } from "../lib/temps.js";
+import { jourEtHeureLocaux } from "../lib/temps.js";
 import { EXTENSIONS_VIDEO, extensionDuChemin } from "../lib/stockage.js";
+import { nomDatePhoto } from "../lib/relaisBooth.js";
 import { perimetreCreneauBooth, photoDeBooth, photosVenduesBooth, toutesPhotosBooth, type PhotoBooth } from "../lib/photosBooth.js";
 import { mediasAchetes } from "../lib/seancesVentes.js";
 import { urlSignee } from "../souvenir/seance.js";
@@ -237,8 +236,6 @@ export function lireSourceBooth(brut: string): SourceBooth | null {
   }
 }
 
-/** « 2026_12_19_22_15_12 » : l'heure de Paris d'une prise de vue, comme les noms des fichiers de la Régie. */
-const nomDate = (iso: string | null) => (iso ? format(new TZDate(Date.parse(iso), FUSEAU_METIER), "yyyy_MM_dd_HH_mm_ss") : null);
 const estHttp = (u: string | null): u is string => !!u && /^https?:\/\//i.test(u);
 
 /** Une page de médias. `base` : adresse publique de cette API, pour les URLs signées des fichiers de la Régie. */
@@ -268,7 +265,7 @@ type PhotoBoothGalerie = PhotoBooth & { id: string; achetee?: boolean };
  */
 function versMediaBooth(g: GaleriePage, p: PhotoBoothGalerie, base: string): MediaGalerie {
   const fichier = (format: "e" | "t") =>
-    estHttp(p.urlPhoto) ? urlSignee(base, cheminBooth(g.id, { u: p.urlPhoto, d: nomDate(p.datePhoto), v: p.video }, format)) : null;
+    estHttp(p.urlPhoto) ? urlSignee(base, cheminBooth(g.id, { u: p.urlPhoto, d: nomDatePhoto(p.datePhoto), v: p.video }, format)) : null;
   return {
     id: p.id,
     type: p.video ? "video" : "photo",

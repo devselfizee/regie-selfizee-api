@@ -312,7 +312,13 @@ lieu (`booth`), pour le sélecteur.
   - une vignette Booth s'affiche comme les autres ;
   - si l'image ne se charge pas (404 chez Booth), on revient à la case « ? » avec le message « Photo pas trouvée chez
     Booth » ;
-  - dans le détail, un bouton « Voir chez Booth » ouvre `lienBooth`.
+  - dans le détail, un bouton « Voir chez Booth » ouvre `lienBooth` ;
+  - dans le détail (24/12/2026), un bouton « Télécharger » sous la photo : `GET /api/ventes/:id/photo-booth` relaie le
+    fichier d'origine depuis Booth, en pièce jointe (`selfizee-<code>-<date>.jpg`). Rien n'est copié dans la Régie.
+    L'adresse du fichier (`url_photo`) est relue dans la liste de Booth (secret) par le code, la borne et la période du
+    parcours à 10 minutes près, et reconnue par son `photo_uuid`. Droit de voir les photos (`medias.view`) et vente dans
+    le périmètre ; le récap l'annonce par `photoBoothTelechargeable`. Contrairement à « Voir chez Booth », ce
+    téléchargement ne compte pas de scan dans les statistiques de Booth.
 - **Galerie du lieu** (`GalerieMedias`) :
   - les créneaux booth apparaissent dans le sélecteur d'événement (« LIBM · Church défaut (booth) ») ;
   - les vignettes viennent de Booth ;
