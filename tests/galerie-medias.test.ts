@@ -511,6 +511,11 @@ describe("galerie : créneau booth", () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ code: "LIBM", bornes: "S12", du: "2026-11-05 20:00:00", au: "2026-11-06 06:00:00", page: "1", par_page: "48" });
     expect(jeton).toBe("secret-booth");
     expect(r).toMatchObject({ total: 2, page: 1, du: "2026-11-05 20:00:00", au: "2026-11-06 06:00:00", bornes: ["S12"] });
+    // Séances payées et montant de l'événement sur la période : la vente de la séance BTH001 (parcours du code LIBM)
+    expect(r.ventes).toEqual({ seancesPayees: 1, montantTtcCents: 350 });
+    // Une séance commencée avant le créneau (19:50, heure de Paris) et finie dedans (20:05) compte aussi
+    await seanceSansUuid("BTH009", "2026-11-05T18:50:00Z", 900);
+    expect((await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}`).expect(200)).body.ventes).toEqual({ seancesPayees: 2, montantTtcCents: 700 });
     expect(r.photos[0]).toEqual({
       uuid: empreinte, borne: "S12", datePhoto: "2026-11-05T21:15:12.000Z", video: false, urlPhoto: "https://cdn.exemple.fr/1.jpg", urlVignette: "https://cdn.exemple.fr/t1.jpg",
       nbTirages: 1, test: false, vendue: true, lienBooth: `https://booth.exemple.fr/p/LIBM/${empreinte}`,
@@ -519,11 +524,54 @@ describe("galerie : créneau booth", () => {
 
     // Jours choisis dans la galerie : la période se réduit ; hors du créneau, rien n'est demandé à Booth
     reponseBooth({ total: 0, page: 1, par_page: 48, photos: [] });
-    await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}?du=2026-11-06&page=2`).expect(200);
+    const le6 = (await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}?du=2026-11-06&page=2`).expect(200)).body;
     expect(Object.fromEntries(appels[0].url.searchParams)).toMatchObject({ du: "2026-11-06 00:00:00", au: "2026-11-06 06:00:00", page: "2" });
+    // Les séances payées se sont terminées le 05/11 : hors de cette période
+    expect(le6.ventes).toEqual({ seancesPayees: 0, montantTtcCents: 0 });
     reponseBooth({ total: 0, page: 1, par_page: 48, photos: [] });
     expect((await alice.get(`/api/lieux/${lieuA}/medias/booth/${creneau}?du=2026-11-10`).expect(200)).body).toMatchObject({ total: 0, photos: [] });
     expect(appels).toHaveLength(0);
+  });
+
+  // Retour du 24/12 : un lieu en booth donnait une page « Photos » vide, sans rien qui dise ce qui était lu
+  it("page Photos (tous lieux) : annonce les événements booth de la période, dans le périmètre ; leurs photos ne sont pas dans la liste", async () => {
+    await prisma.evenementBooth.create({ data: { lieuId: lieuB, code: "DEFB", parDefaut: true, dateDebut: new Date("2026-01-01"), dateFin: new Date("2026-01-01") } });
+    await prisma.evenementBooth.create({ data: { lieuId: lieuA, code: "VIEUX", dateDebut: new Date("2026-10-01"), dateFin: new Date("2026-10-02") } });
+    const annonces = async (qui: typeof admin, q: string) => {
+      const r = (await qui.get(`/api/medias?${q}`).expect(200)).body;
+      return { total: r.boothTotal, codes: r.booth.map((b: { code: string; lieu: { enseigne: string } }) => `${b.lieu.enseigne} · ${b.code}`), premier: r.booth[0] };
+    };
+    // Période qui touche le créneau LIBM (05/11 → 06/11) ; le booth par défaut de B tourne hors programmation, sans dates
+    const tous = await annonces(admin, "du=2026-11-06&au=2026-11-12");
+    expect(tous).toMatchObject({ total: 2, codes: ["Le A · LIBM", "Le B · DEFB"] });
+    expect(tous.premier).toEqual({
+      id: creneau, code: "LIBM", nom: "Church", parDefaut: false, dateDebut: "2026-11-05", dateFin: "2026-11-06", heureDebut: "20:00", heureFin: "06:00",
+      lieu: { id: lieuA, enseigne: "Le A", ville: null },
+    });
+    // Période sans créneau : le booth par défaut seul ; lieu choisi : les siens ; commerciale de A : pas ceux de B
+    expect(await annonces(admin, "du=2026-11-07&au=2026-11-12")).toMatchObject({ total: 1, codes: ["Le B · DEFB"] });
+    expect(await annonces(admin, `du=2026-11-01&au=2026-11-30&lieuId=${lieuA}`)).toMatchObject({ total: 1, codes: ["Le A · LIBM"] });
+    expect(await annonces(alice, "du=2026-10-01&au=2026-11-30")).toMatchObject({ total: 2, codes: ["Le A · LIBM", "Le A · VIEUX"] });
+
+    // Total des événements booth de la période (la page l'ajoute à celui des événements de la Régie) : la séance payée
+    // BTH001 du code LIBM. Côté Régie (`ventes`) : les séances payées de photo1 et de multi2
+    const ventes = async (qui: typeof admin, q: string) => {
+      const r = (await qui.get(`/api/medias?${q}`).expect(200)).body;
+      return { regie: r.ventes.seancesPayees, booth: r.ventesBooth };
+    };
+    expect(await ventes(admin, "du=2026-11-01&au=2026-11-30")).toEqual({ regie: 2, booth: { seancesPayees: 1, montantTtcCents: 350 } });
+    // Deux événements du lieu avec le même code sur la même période : la séance compte une fois ; code du parcours en
+    // minuscules : reconnu quand même
+    await prisma.evenementBooth.create({ data: { lieuId: lieuA, code: "LIBM", nom: "Church bis", dateDebut: new Date("2026-11-05"), dateFin: new Date("2026-11-06") } });
+    await prisma.parcours.updateMany({ where: { parcoursId: "S12-20261105-BTH001" }, data: { evenement: "libm" } });
+    expect(await ventes(admin, `du=2026-11-01&au=2026-11-30&lieuId=${lieuA}`)).toEqual({ regie: 2, booth: { seancesPayees: 1, montantTtcCents: 350 } });
+    // Jours hors des créneaux, ou lieux hors du périmètre (bob ne voit pas le lieu A) : rien
+    expect((await ventes(admin, "du=2026-11-07&au=2026-11-12")).booth).toEqual({ seancesPayees: 0, montantTtcCents: 0 });
+    expect((await ventes(bob, "du=2026-11-01&au=2026-11-30")).booth).toEqual({ seancesPayees: 0, montantTtcCents: 0 });
+    // Photo de la Régie sans vente, 4 minutes avant le paiement de la séance booth : la galerie lui attribue cette vente
+    // par la borne et l'heure. Elle est comptée côté Régie, pas une seconde fois côté booth : le total reste de 3
+    await media("avant8", { lieuId: lieuA, evtId: evtA, code: "RAAA", type: "photo", datePhoto: "2026-11-05T21:12:00Z" });
+    expect(await ventes(admin, "du=2026-11-01&au=2026-11-30")).toEqual({ regie: 3, booth: { seancesPayees: 0, montantTtcCents: 0 } });
   });
 
   // Bouton « Télécharger » du récap d'une commande (retour du 24/12) : le fichier d'origine, relayé depuis Booth

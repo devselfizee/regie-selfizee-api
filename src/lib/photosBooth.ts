@@ -392,15 +392,22 @@ const jour = (d: Date) => d.toISOString().slice(0, 10);
  */
 export type CreneauBooth = { code: string; nom: string | null; parDefaut: boolean; dateDebut: Date; dateFin: Date; heureDebut: string | null; heureFin: string | null };
 
+/** Période d'un créneau, en heure de Paris, réduite aux jours choisis ; début après la fin : jours choisis hors du créneau */
+function periodeCreneauBooth(c: CreneauBooth, f: { du?: string; au?: string } = {}) {
+  const bornesDu = [!c.parDefaut ? `${jour(c.dateDebut)} ${c.heureDebut ?? "00:00"}:00` : null, f.du ? `${f.du} 00:00:00` : null].filter((x): x is string => !!x);
+  const bornesAu = [!c.parDefaut ? `${jour(c.dateFin)} ${c.heureFin ? `${c.heureFin}:00` : "23:59:59"}` : null, f.au ? `${f.au} 23:59:59` : null].filter((x): x is string => !!x);
+  return {
+    du: bornesDu.sort().at(-1), // le plus tard des débuts
+    au: bornesAu.sort().at(0), // la plus tôt des fins
+  };
+}
+
 /**
  * Ce qu'on demande à Booth pour un créneau : période (celle du créneau en heure de Paris, réduite aux jours choisis ;
  * aucune pour un booth par défaut, hors jours choisis) et bornes affectées au lieu sur cette période. Vide : rien à lire.
  */
 export async function perimetreCreneauBooth(lieuId: number, c: CreneauBooth, f: { du?: string; au?: string } = {}) {
-  const bornesDu = [!c.parDefaut ? `${jour(c.dateDebut)} ${c.heureDebut ?? "00:00"}:00` : null, f.du ? `${f.du} 00:00:00` : null].filter((x): x is string => !!x);
-  const bornesAu = [!c.parDefaut ? `${jour(c.dateFin)} ${c.heureFin ? `${c.heureFin}:00` : "23:59:59"}` : null, f.au ? `${f.au} 23:59:59` : null].filter((x): x is string => !!x);
-  const du = bornesDu.sort().at(-1); // le plus tard des débuts
-  const au = bornesAu.sort().at(0); // la plus tôt des fins
+  const { du, au } = periodeCreneauBooth(c, f);
   if (du && au && du > au) return { du, au, bornes: [] as string[] };
 
   const affectations = await prisma.affectationBorne.findMany({
@@ -440,9 +447,84 @@ export async function photosVenduesBooth(code: string, lieuId: number, photos: z
   return new Set(avecUuid.filter((p) => vendues.has(forme(p.uuid))).map((p) => p.uuid));
 }
 
+/** Marge autour des parcours pour chercher leurs ventes (le paiement suit la séance) */
+const MARGE_VENTES_MS = 60 * 60_000;
+
+/**
+ * Séances payées et montant encaissé d'un événement booth sur un lieu et une période (retour du 24/12/2026 : la galerie
+ * d'un événement booth donne les mêmes chiffres que celle des événements de la Régie). Vraies ventes du lieu (acceptées,
+ * débitées, hors cartes de test) dont le parcours de séance porte ce code et touche la période ; une séance
+ * compte une fois, quel que soit son nombre de paiements. Lu dans la Régie seule : rien n'est demandé à Booth, et une
+ * séance payée compte même si sa photo n'est pas (ou plus) chez Booth.
+ */
+export const ventesCreneauBooth = (lieuId: number, code: string, du?: string, au?: string) => ventesSeancesBooth([{ lieuId, code, du, au }]);
+
+/**
+ * Séances payées et montant de tous ces événements booth réunis, sur les jours choisis (page « Photos » : total des
+ * événements de la Régie et des événements booth). Une séance compte une fois, même si deux événements du lieu portent
+ * le même code sur la même période.
+ */
+export const ventesEvenementsBooth = (creneaux: (CreneauBooth & { lieuId: number })[], f: { du?: string; au?: string } = {}, sauf?: Set<bigint>) =>
+  ventesSeancesBooth(
+    creneaux.map((c) => ({ lieuId: c.lieuId, code: c.code, ...periodeCreneauBooth(c, f) })),
+    sauf
+  );
+
+/** Séances d'un code booth sur un lieu et une période (heure de Paris ; sans borne : pas de limite de ce côté) */
+type SeancesBooth = { lieuId: number; code: string; du?: string; au?: string };
+
+/** `sauf` : ids de ventes à laisser de côté (déjà comptées ailleurs) */
+async function ventesSeancesBooth(demandes: SeancesBooth[], sauf?: Set<bigint>): Promise<{ seancesPayees: number; montantTtcCents: number }> {
+  const rien = { seancesPayees: 0, montantTtcCents: 0 };
+  const portees = demandes
+    .filter((d) => !(d.du && d.au && d.du > d.au)) // jours choisis hors du créneau
+    .map((d) => ({ lieuId: d.lieuId, code: d.code.toLowerCase(), debut: d.du ? instantParis(d.du) : null, fin: d.au ? instantParis(d.au) : null }));
+  if (!portees.length) return rien;
+  // Une seule lecture pour toutes les demandes, à grosses mailles ; chaque parcours est ensuite vérifié sur sa demande
+  const plusTot = portees.every((p) => p.debut) ? new Date(Math.min(...portees.map((p) => p.debut!.getTime()))) : null;
+  const plusTard = portees.every((p) => p.fin) ? new Date(Math.max(...portees.map((p) => p.fin!.getTime()))) : null;
+  const parcours = (
+    await prisma.parcours.findMany({
+      where: {
+        lieuId: { in: [...new Set(portees.map((p) => p.lieuId))] },
+        evenement: { in: [...new Set(portees.map((p) => p.code))], mode: "insensitive" },
+        // Séance qui touche la période : une séance commencée avant et finie dedans a sa photo dans la liste de Booth
+        ...(plusTot ? { fin: { gte: plusTot } } : {}),
+        ...(plusTard ? { debut: { lte: plusTard } } : {}),
+      },
+      select: { lieuId: true, borneId: true, parcoursId: true, evenement: true, debut: true, fin: true },
+    })
+  ).filter((s) => portees.some((p) => p.lieuId === s.lieuId && p.code === s.evenement?.toLowerCase() && (!p.debut || s.fin >= p.debut) && (!p.fin || s.debut <= p.fin)));
+  if (!parcours.length) return rien;
+  const fenetres = new Map<string, { lieuId: number; borneId: number; debut: number; fin: number }>();
+  for (const p of parcours) {
+    const k = `${p.lieuId}|${p.borneId}`;
+    const b = fenetres.get(k);
+    fenetres.set(k, { lieuId: p.lieuId!, borneId: p.borneId, debut: Math.min(b?.debut ?? Infinity, p.debut.getTime()), fin: Math.max(b?.fin ?? -Infinity, p.fin.getTime()) });
+  }
+  const ventes = await prisma.transaction.findMany({
+    where: {
+      ...VENTE_REELLE,
+      OR: [...fenetres.values()].map((f) => ({ lieuId: f.lieuId, borneId: f.borneId, horodatage: { gte: new Date(f.debut - MARGE_VENTES_MS), lte: new Date(f.fin + MARGE_VENTES_MS) } })),
+    },
+    select: { id: true, borneId: true, transactionIdModule: true, montantTtcCents: true },
+  });
+  const seances = new Map(parcours.map((p) => [cle(p), cle(p)]));
+  const payees = new Set<string>();
+  let montantTtcCents = 0;
+  for (const v of ventes) {
+    const seance = parcoursDeVente(seances, v);
+    if (!seance || sauf?.has(v.id)) continue;
+    payees.add(seance);
+    montantTtcCents += v.montantTtcCents;
+  }
+  return { seancesPayees: payees.size, montantTtcCents };
+}
+
 export async function photosCreneauBooth(lieuId: number, c: CreneauBooth, f: { du?: string; au?: string; page: number }) {
   const { du, au, bornes } = await perimetreCreneauBooth(lieuId, c, f);
-  const vide = { total: 0, page: f.page, parPage: PAR_PAGE_BOOTH, du: du ?? null, au: au ?? null, bornes: [] as string[], photos: [] };
+  const ventes = await ventesCreneauBooth(lieuId, c.code, du, au);
+  const vide = { total: 0, page: f.page, parPage: PAR_PAGE_BOOTH, du: du ?? null, au: au ?? null, bornes: [] as string[], ventes, photos: [] };
   if (!bornes.length) return vide;
 
   const liste = await listePhotosBooth({ code: c.code, bornes, du, au, page: f.page, parPage: PAR_PAGE_BOOTH });
@@ -454,6 +536,7 @@ export async function photosCreneauBooth(lieuId: number, c: CreneauBooth, f: { d
     du: du ?? null,
     au: au ?? null,
     bornes,
+    ventes,
     photos: liste.photos.map((p) => ({
       ...photoDeBooth(p),
       vendue: !!p.uuid && vendues.has(p.uuid),

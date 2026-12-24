@@ -9,7 +9,7 @@ import { EXTENSIONS_VIDEO, extensionDuChemin, lireBuffer, lireFlux, mimeDe } fro
 import { FUSEAU_METIER } from "../lib/temps.js";
 import { declencherTelechargement } from "../synchro-pikcloud/telechargement.js";
 import { lienPageSouvenir } from "../config-evenement/generation.js";
-import { photosCreneauBooth } from "../lib/photosBooth.js";
+import { photosCreneauBooth, ventesEvenementsBooth } from "../lib/photosBooth.js";
 import { requirePerm, userCan } from "../middleware/permissions.js";
 import {
   seancesPayees,
@@ -94,7 +94,8 @@ async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtre
   const uuidsBase = (await prisma.media.findMany({ where: { ...base, photoUuid: { not: null } }, select: { photoUuid: true }, distinct: ["photoUuid"] })).map((m) => m.photoUuid!);
   const payees = await seancesPayees(uuidsBase, portee);
   // Médias sans vente reliée à leur séance : vente de la même borne juste après la prise de vue (approximatif)
-  const approches = new Map([...(await ventesParBorneEtHeure(base, payees, portee))].map(([id, r]) => [id, r.seance]));
+  const parHeure = await ventesParBorneEtHeure(base, payees, portee);
+  const approches = new Map([...parHeure].map(([id, r]) => [id, r.seance]));
   const venteDe = (m: { id: bigint; photoUuid: string | null }) => (m.photoUuid && payees.get(m.photoUuid)) || approches.get(m.id) || null;
   const manquants = await seancesAuxTiragesManquants(payees, approches, venteDe);
   // Séances payées et montant sur les filtres choisis (sans le filtre vente) : une séance compte une fois
@@ -125,7 +126,7 @@ async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtre
     prisma.media.groupBy({ by: ["typeMedia"], where: sansType, _count: { _all: true }, orderBy: { _count: { typeMedia: "desc" } } }),
   ]);
   const impressions = await impressionsDesMedias(lignes, (m) => venteDe(m)?.tirages ?? 0);
-  return {
+  const reponse = {
     total,
     page: f.page,
     parPage: f.parPage,
@@ -140,6 +141,8 @@ async function pageMedias(base: Prisma.MediaWhereInput, f: z.infer<typeof filtre
       }))
     ),
   };
+  // `ventesParHeure` : ventes comptées ici par la borne et l'heure, pour ne pas les compter une seconde fois ailleurs
+  return { reponse, ventesParHeure: new Set([...parHeure.values()].flatMap((r) => r.ventes)) };
 }
 
 type MediaImpression = { id: bigint; photoUuid: string | null; nbTirages: number | null; numeriqueSeul: boolean };
@@ -254,7 +257,7 @@ mediasLieuRouter.get(
     const lieuId = lieuParam(req);
     await verifierAccesLieu(req.utilisateur, lieuId);
     const f = filtresSchema.parse(req.query);
-    res.json(await pageMedias({ lieuId, ...filtresCommuns(f) }, f, { lieuId }));
+    res.json((await pageMedias({ lieuId, ...filtresCommuns(f) }, f, { lieuId })).reponse);
   })
 );
 
@@ -371,6 +374,8 @@ async function mediaAccessible(req: UtilisateurRequest) {
 // GET /api/medias?parc=&lieuId=&evenement=&type=&du=&au=&tests=1&vente=&page=&parPage= — les dernières photos de tous les
 // lieux visibles par l'utilisateur (ses lieux pour un commercial, son lieu pour un partenaire), lieux supprimés exclus.
 // Les ventes reliées sont cherchées autour de la période (la page affiche toujours une période).
+/** Événements booth annoncés au plus par la page « Photos » (`boothTotal` donne leur nombre) */
+const BOOTH_ANNONCES_MAX = 30;
 const filtresGlobaux = filtresSchema.extend({
   parc: z.enum(["SELFIZEE", "CLIENT", "TEST"]).optional(),
   lieuId: z.coerce.number().int().positive().optional(),
@@ -390,7 +395,37 @@ mediasRouter.get(
     const ou = f.lieuId ? { lieuId: f.lieuId } : {};
     // Une vente peut tomber un peu avant ou après la photo : un jour de marge autour de la période
     const horodatage = f.du || f.au ? { horodatage: { ...(f.du ? { gte: minuitParis(f.du, -1) } : {}), ...(f.au ? { lt: minuitParis(f.au, 2) } : {}) } } : {};
-    res.json(await pageMedias({ lieu, ...ou, ...filtresCommuns(f) }, f, { lieu, ...ou, ...horodatage }));
+    // Événements booth de ces lieux sur la période : leurs photos restent chez Booth et ne sont pas dans cette liste. La
+    // page le dit et renvoie vers la galerie de chaque créneau (retour du 24/12/2026 : un lieu en booth donnait une page
+    // vide, sans rien qui dise ce qui était lu). Par défaut : tourne hors programmation, ses dates ne comptent pas.
+    const jourUtc = (j: string) => new Date(`${j}T00:00:00Z`);
+    const creneauxBooth: Prisma.EvenementBoothWhereInput = {
+      lieu,
+      ...ou,
+      OR: [{ parDefaut: true }, { ...(f.au ? { dateDebut: { lte: jourUtc(f.au) } } : {}), ...(f.du ? { dateFin: { gte: jourUtc(f.du) } } : {}) }],
+    };
+    const [medias, booth, tousBooth] = await Promise.all([
+      pageMedias({ lieu, ...ou, ...filtresCommuns(f) }, f, { lieu, ...ou, ...horodatage }),
+      prisma.evenementBooth.findMany({
+        where: creneauxBooth,
+        select: { id: true, code: true, nom: true, parDefaut: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true, lieu: selectionLieu },
+        orderBy: [{ lieu: { enseigne: "asc" } }, { parDefaut: "desc" }, { dateDebut: "desc" }, { id: "desc" }],
+        take: BOOTH_ANNONCES_MAX,
+      }),
+      prisma.evenementBooth.findMany({
+        where: creneauxBooth,
+        select: { lieuId: true, code: true, nom: true, parDefaut: true, dateDebut: true, dateFin: true, heureDebut: true, heureFin: true },
+      }),
+    ]);
+    res.json({
+      ...medias.reponse,
+      booth: booth.map((b) => ({ ...b, dateDebut: b.dateDebut.toISOString().slice(0, 10), dateFin: b.dateFin.toISOString().slice(0, 10) })),
+      boothTotal: tousBooth.length,
+      // Séances payées et montant de tous ces événements booth réunis : la page les ajoute à ceux des événements de la
+      // Régie (`ventes`) pour donner le total de la période. Une vente déjà comptée là par la borne et l'heure (séance
+      // booth payée juste après une photo de la Régie sans vente) n'est pas recomptée
+      ventesBooth: await ventesEvenementsBooth(tousBooth, { du: f.du, au: f.au }, medias.ventesParHeure),
+    });
   })
 );
 

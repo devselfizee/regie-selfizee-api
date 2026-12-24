@@ -301,6 +301,10 @@ lieu (`booth`), pour le sélecteur.
   `BOOTH_API_TOKEN`, **503 `BOOTH_NON_CONFIGURE`**. La galerie affiche le message.
 - Sans borne affectée au lieu sur la période, ou si la période choisie est hors du créneau, Booth n'est pas appelé.
 - Chaque photo est marquée « vendue » si son uuid correspond à une vente.
+- `ventes` (24/12/2026) : `{ seancesPayees, montantTtcCents }` de l'événement sur la période, comme pour la galerie des
+  événements de la Régie. Ce sont les vraies ventes du lieu (acceptées, hors cartes de test) dont la séance porte le
+  code de l'événement et touche la période ; une séance compte une fois, quel que soit son nombre de paiements. Le
+  calcul se fait dans la Régie seule : une séance payée compte même si sa photo n'est pas (ou plus) chez Booth.
 
 **Environnement :** `BOOTH_URL` et `BOOTH_API_TOKEN` (Coolify, dev et prod).
 
@@ -319,6 +323,20 @@ lieu (`booth`), pour le sélecteur.
     parcours à 10 minutes près, et reconnue par son `photo_uuid`. Droit de voir les photos (`medias.view`) et vente dans
     le périmètre ; le récap l'annonce par `photoBoothTelechargeable`. Contrairement à « Voir chez Booth », ce
     téléchargement ne compte pas de scan dans les statistiques de Booth.
+- **Page « Photos » du menu** (tous lieux, 24/12/2026) : elle ne lit que les photos des événements de la Régie, et le
+  dit sous son titre. `GET /api/medias` annonce en plus les événements booth des lieux affichés sur la période (`booth`,
+  30 au plus, et `boothTotal`) : créneaux qui touchent la période, et booth par défaut. La page les propose dans un
+  bandeau, à côté de « Événements Régie » : le bouton enfoncé dit ce qui est lu, et les photos de l'événement booth
+  choisi s'affichent sur place (`GalerieBooth`, un seul appel à Booth, au moment du choix), avec un lien vers la même
+  galerie dans la fiche du lieu. La ligne de résumé de l'événement booth donne ses photos, ses séances payées et le
+  montant encaissé (`ventes`). Le bandeau donne aussi le **total de la période**, événements Régie et booth réunis, avec
+  le détail des deux : `GET /api/medias` renvoie `ventesBooth` (séances payées et montant de tous les événements booth
+  annoncés, pas seulement les 30 listés), que la page ajoute à `ventes`. Une séance compte une fois, même si deux
+  événements du lieu portent le même code sur la même période ; une vente que la galerie a déjà attribuée à une photo de
+  la Régie par la borne et l'heure n'est pas recomptée côté booth. Pour un lieu sans aucune photo de la Régie sur la
+  période, son événement booth s'affiche de lui-même (le créneau programmé plutôt que le booth par défaut). Les photos
+  booth de plusieurs lieux ne sont pas fondues dans une seule liste : il faudrait interroger Booth pour chaque lieu à
+  chaque affichage. Avant, un lieu en booth donnait une page vide et « 0 séance payée », sans rien qui dise pourquoi.
 - **Galerie du lieu** (`GalerieMedias`) :
   - les créneaux booth apparaissent dans le sélecteur d'événement (« LIBM · Church défaut (booth) ») ;
   - les vignettes viennent de Booth ;
