@@ -1,4 +1,4 @@
-import { cheminsDansLeZip, type CibleIllustration } from "./illustrations.js";
+import { fichiersIllustrations, type CibleIllustration } from "./illustrations.js";
 import { readdirSync, readFileSync } from "node:fs";
 import JSZip from "jszip";
 import sharp from "sharp";
@@ -127,7 +127,8 @@ export async function genererZip({ config, modele, reglages, cadres, illustratio
     for (const nom of readdirSync(new URL(`${dossier}/`, KIT))) zip.file(`${dossier}/${nom}`, lireKit(`${dossier}/${nom}`));
   }
   for (const dossier of DOSSIERS_VIDES) zip.folder(dossier);
-  // Illustrations : copiées plutôt que référencées (la borne fonctionne hors ligne), rangées par forme
-  cheminsDansLeZip(illustrations).forEach((chemin, n) => zip.file(chemin, illustrations[n].image));
+  // Illustrations : copiées plutôt que référencées (la borne fonctionne hors ligne), rangées par forme, et à la racine
+  // de leur dossier quand une forme manque
+  for (const f of fichiersIllustrations(illustrations)) zip.file(f.chemin, f.image.image);
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
 }

@@ -18,6 +18,22 @@ const enDataUrl = (b: Uint8Array) => `data:image/jpeg;base64,${Buffer.from(b).to
 const nomSchema = z.string().trim().min(1).max(80);
 const idParam = (v: unknown) => z.coerce.number().int().positive().parse(v);
 
+/**
+ * Les événements qui ont choisi cette série (cases des cadres ou accueil) passent en « modifications non publiées » :
+ * ses photos sont copiées dans leur zip à la publication, et la borne ne recharge rien tant que la version n'a pas
+ * changé (consigne de l'équipe borne du 24/12/2026). Comme pour les photos du client (toucherClient).
+ */
+const toucherSerie = (id: number) =>
+  prisma.configEvenement.updateMany({
+    where: {
+      OR: [
+        { AND: [{ reglages: { path: ["lieu", "illustrations"], equals: "serie" } }, { reglages: { path: ["lieu", "illustrationsSerieId"], equals: id } }] },
+        { AND: [{ reglages: { path: ["lieu", "illustrationsAccueil"], equals: "serie" } }, { reglages: { path: ["lieu", "illustrationsAccueilSerieId"], equals: id } }] },
+      ],
+    },
+    data: { updatedAt: new Date() },
+  });
+
 async function serie(id: number) {
   const s = await prisma.illustrationSerie.findUnique({ where: { id } });
   if (!s) throw new HttpError(404, "INTROUVABLE", "Série introuvable");
@@ -79,6 +95,7 @@ illustrationsSeriesRouter.delete(
     const id = idParam(req.params.sid);
     const avant = await serie(id);
     await prisma.illustrationSerie.delete({ where: { id } });
+    await toucherSerie(id);
     await prisma.auditLog.create({ data: { userId: req.utilisateur?.id ?? null, entite: "illustration_serie", entiteId: String(id), action: "SUPPRESSION", avant: { nom: avant.nom } } });
     res.status(204).end();
   })
@@ -121,6 +138,7 @@ illustrationsSeriesRouter.post(
       select: { id: true, forme: true, largeur: true, hauteur: true, vignette: true },
     });
     await prisma.illustrationSerie.update({ where: { id }, data: { updatedAt: new Date() } });
+    await toucherSerie(id);
     res.status(201).json({ ...creee, vignette: enDataUrl(creee.vignette) });
   })
 );
@@ -134,6 +152,7 @@ illustrationsSeriesRouter.delete(
     const iid = idParam(req.params.iid);
     const { count } = await prisma.illustrationSerieImage.deleteMany({ where: { id: iid, serieId: id } });
     if (!count) throw new HttpError(404, "INTROUVABLE", "Photo introuvable");
+    await toucherSerie(id);
     res.status(204).end();
   })
 );

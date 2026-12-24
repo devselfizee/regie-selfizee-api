@@ -3,7 +3,7 @@ import sharp from "sharp";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { genererConfig, lireModele } from "../src/config-evenement/generation.js";
-import { cheminsDansLeZip, formeDe, illustrationsAExporter, preparerIllustration } from "../src/config-evenement/illustrations.js";
+import { cheminsDansLeZip, fichiersIllustrations, formeDe, illustrationsAExporter, preparerIllustration } from "../src/config-evenement/illustrations.js";
 import { reglagesParDefaut, type Reglages } from "../src/config-evenement/reglages.js";
 import { genererZip } from "../src/config-evenement/zip.js";
 
@@ -13,7 +13,11 @@ import { genererZip } from "../src/config-evenement/zip.js";
 const base = vi.hoisted(() => {
   // Sans Keycloak : l'application prend l'utilisateur de développement (admin)
   delete process.env.KEYCLOAK_URL;
-  return { photos: [] as Record<string, unknown>[], series: [] as Record<string, unknown>[], images: [] as Record<string, unknown>[], client: [] as Record<string, unknown>[], suivant: 1, touche: 0 };
+  return {
+    photos: [] as Record<string, unknown>[], series: [] as Record<string, unknown>[], images: [] as Record<string, unknown>[], client: [] as Record<string, unknown>[], suivant: 1, touche: 0,
+    // Séries dont les événements ont été passés « à republier » (updateMany sur les réglages qui la choisissent)
+    seriesTouchees: [] as string[],
+  };
 });
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
@@ -24,6 +28,10 @@ vi.mock("../src/lib/prisma.js", () => ({
       update: async () => {
         base.touche++;
         return {};
+      },
+      updateMany: async ({ where }: { where: unknown }) => {
+        base.seriesTouchees.push(JSON.stringify(where));
+        return { count: 0 };
       },
     },
     illustrationEvenement: {
@@ -86,6 +94,7 @@ beforeEach(() => {
   base.images = [];
   base.suivant = 1;
   base.touche = 0;
+  base.seriesTouchees = [];
 });
 
 describe("forme et préparation des photos", () => {
@@ -159,8 +168,24 @@ describe("config.json et zip", () => {
     const config = genererConfig({ code: "RA7K", motDePasseTableau: "MDP23456", reglages: r, horaires: [], maintenant: new Date() });
     const illustrations = [{ cible: "cadres" as const, forme: "carre", image }, { cible: "accueil" as const, forme: "portrait", image }];
     const zip = await JSZip.loadAsync(await genererZip({ config, modele: lireModele(), reglages: r, cadres: [], illustrations, maintenant: new Date() }));
-    expect(Object.keys(zip.files).filter((n) => n.startsWith("illustrations") && !n.endsWith("/"))).toEqual(["illustrations/carre/01.jpg", "illustrations-accueil/portrait/01.jpg"]);
+    // Série sans les trois formes : ses images aussi à la racine de son dossier, que la borne prend quand la forme manque
+    expect(Object.keys(zip.files).filter((n) => n.startsWith("illustrations") && !n.endsWith("/"))).toEqual([
+      "illustrations/carre/01.jpg", "illustrations-accueil/portrait/01.jpg", "illustrations/01.jpg", "illustrations-accueil/01.jpg",
+    ]);
   }, 60_000);
+
+  // Consigne de l'équipe borne du 24/12/2026 : forme absente → la borne prend la racine de la série
+  it("fichiers du zip : la racine en plus des formes quand une forme manque, pas quand les trois y sont", () => {
+    const img = (cible: "cadres" | "accueil", forme: string) => ({ cible, forme });
+    const chemins = (images: { cible: "cadres" | "accueil"; forme: string }[]) => fichiersIllustrations(images).map((f) => f.chemin);
+    // Quatre photos en paysage (le cas « Boîte de nuit 2 ») : les cases carrées et portrait prennent la racine
+    expect(chemins([img("cadres", "paysage"), img("cadres", "paysage")])).toEqual(["illustrations/paysage/01.jpg", "illustrations/paysage/02.jpg", "illustrations/01.jpg", "illustrations/02.jpg"]);
+    // Les trois formes : rien à la racine. L'accueil se juge à part
+    expect(chemins([img("cadres", "carre"), img("cadres", "portrait"), img("cadres", "paysage"), img("accueil", "carre")])).toEqual([
+      "illustrations/carre/01.jpg", "illustrations/portrait/01.jpg", "illustrations/paysage/01.jpg", "illustrations-accueil/carre/01.jpg", "illustrations-accueil/01.jpg",
+    ]);
+    expect(chemins([])).toEqual([]);
+  });
 });
 
 describe("routes des photos de l'événement", () => {
@@ -195,8 +220,16 @@ describe("bibliothèque des séries", () => {
     expect(liste[0].apercus[0]).toMatch(/^data:image\/jpeg;base64,/);
     await api.patch(`/api/illustrations-series/${serie.id}`).send({ nom: "Mariages" }).expect(200);
     expect((await api.get(`/api/illustrations-series/${serie.id}/images`).expect(200)).body).toHaveLength(1);
+    // Photo ajoutée : les événements qui ont choisi cette série (cadres ou accueil) passent « à republier »
+    expect(base.seriesTouchees).toHaveLength(1);
+    expect(JSON.parse(base.seriesTouchees[0]).OR).toEqual([
+      { AND: [{ reglages: { path: ["lieu", "illustrations"], equals: "serie" } }, { reglages: { path: ["lieu", "illustrationsSerieId"], equals: serie.id } }] },
+      { AND: [{ reglages: { path: ["lieu", "illustrationsAccueil"], equals: "serie" } }, { reglages: { path: ["lieu", "illustrationsAccueilSerieId"], equals: serie.id } }] },
+    ]);
     await api.delete(`/api/illustrations-series/${serie.id}/images/${img.id}`).expect(204);
     await api.delete(`/api/illustrations-series/${serie.id}`).expect(204);
+    // Photo retirée, série supprimée : de même (renommer la série ne change rien au zip)
+    expect(base.seriesTouchees).toHaveLength(3);
     await api.get(`/api/illustrations-series/${serie.id}/images`).expect(404);
   });
 

@@ -49,6 +49,24 @@ export function cheminsDansLeZip(images: { cible: CibleIllustration; forme: stri
   });
 }
 
+const FORMES: Forme[] = ["carre", "portrait", "paysage"];
+
+/**
+ * Les fichiers du zip pour ces images : chacune dans le sous-dossier de sa forme. Si une série n'a pas les trois formes,
+ * ses images sont aussi posées à la racine de son dossier : la borne prend la racine pour une case dont la forme manque
+ * (consigne de l'équipe borne du 24/12/2026), au lieu de retomber sur la série du logiciel. Sans cela, une série faite
+ * de photos en paysage laissait les cases carrées à la série « festif ».
+ */
+export function fichiersIllustrations<I extends { cible: CibleIllustration; forme: string }>(images: I[]): { chemin: string; image: I }[] {
+  const fichiers = cheminsDansLeZip(images).map((chemin, n) => ({ chemin, image: images[n] }));
+  for (const cible of CIBLES) {
+    const serie = images.filter((i) => i.cible === cible);
+    if (!serie.length || FORMES.every((f) => serie.some((i) => i.forme === f))) continue;
+    serie.forEach((image, n) => fichiers.push({ chemin: `${DOSSIER_ILLUSTRATIONS[cible]}/${String(n + 1).padStart(2, "0")}.jpg`, image }));
+  }
+  return fichiers;
+}
+
 /**
  * Les images à copier dans le zip pour chaque série : photos de l'événement (« photos »), du client (« client ») ou d'une série de
  * la bibliothèque (« serie ») ; rien pour les séries du logiciel, la caméra ou les cases unies. Les photos
