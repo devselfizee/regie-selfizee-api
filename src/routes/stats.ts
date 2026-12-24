@@ -150,8 +150,10 @@ async function serie(f: Filtres, gran: keyof typeof GRANULARITES, decalageAns = 
  * Récap jour par jour de la période (retour de Sébastien du 11/12) : encaissé, ventes, impressions, photos prises, conversion.
  * Du plus récent au plus ancien, sans les jours à venir. Avec l'ouverture d'un lieu : ses jours d'ouverture, plus les jours
  * de fermeture où il s'est quand même passé quelque chose ; sans (plusieurs lieux) : les jours avec de l'activité.
+ * Avant la date d'installation du lieu (retour du 24/12 : des jours à 0 % de conversion avant l'installation, essais de
+ * la borne compris) : rien, sauf un jour où il y a eu une vente ou une privatisation.
  */
-export async function recapJours(f: Filtres, ouverture?: OuvertureLieu) {
+export async function recapJours(f: Filtres, ouverture?: OuvertureLieu & { dateInstallation?: Date | null }) {
   const [s, rows, parcours] = await Promise.all([
     serie(f, "jour"),
     prisma.$queryRaw<Record<string, unknown>[]>`
@@ -184,6 +186,8 @@ export async function recapJours(f: Filtres, ouverture?: OuvertureLieu) {
     const actif = caTtc > 0 || privTtc > 0 || (v?.nbVentes ?? 0) > 0 || prises > 0 || (v?.nbPrivatisations ?? 0) > 0;
     const ouvert = ouverture ? jourOuvert(ouverture, jour) : true;
     if (ouverture ? !ouvert && !actif : !actif) continue;
+    const argent = caTtc > 0 || privTtc > 0 || (v?.nbVentes ?? 0) > 0 || (v?.nbPrivatisations ?? 0) > 0;
+    if (ouverture?.dateInstallation && t < ouverture.dateInstallation.getTime() && !argent) continue;
     jours.push({
       jour: cle,
       ouvert,
@@ -205,7 +209,7 @@ export async function recapJours(f: Filtres, ouverture?: OuvertureLieu) {
 
 /** Ouverture d'un lieu (saisons, horaires, fermetures), pour le récap jour par jour. */
 const ouvertureLieu = (id: number) =>
-  prisma.lieu.findUnique({ where: { id }, select: { saisonnalite: true, horaires: true, saisons: true, fermetures: true } });
+  prisma.lieu.findUnique({ where: { id }, select: { saisonnalite: true, horaires: true, saisons: true, fermetures: true, dateInstallation: true } });
 
 async function comparaisons(f: Filtres) {
   const { precedente, n1 } = periodesComparaison(f);
@@ -562,7 +566,7 @@ statsRouter.get(
     // Disponibilité de chaque borne : temps en ligne pendant l'ouverture, coupures, pannes déclarées
     const ouverture = await prisma.lieu.findUniqueOrThrow({
       where: { id: lieuId },
-      select: { saisonnalite: true, horaires: true, saisons: true, fermetures: true },
+      select: { saisonnalite: true, horaires: true, saisons: true, fermetures: true, dateInstallation: true },
     });
     // Récap jour par jour de la période (jours d'ouverture du lieu), sur plus d'un jour
     const recap = ymd(f.du) === ymd(f.au) ? Promise.resolve([]) : recapJours(f, ouverture);

@@ -207,6 +207,21 @@ describe("statistiques", () => {
     expect(s.bornes.map((b: { identifiant: string }) => b.identifiant)).toEqual(["MT-0042"]);
   });
 
+  // Retour du 24/12 : borne installée le 19/12, et des jours à 0 % de conversion bien avant dans le récap
+  it("récap jour par jour : pas de jour avant l'installation du lieu, sauf un jour où il y a eu une vente", async () => {
+    const jours = async (url: string) => (await api.get(url).expect(200)).body.recapJours.map((j: { jour: string }) => j.jour);
+    const fiche = `/api/stats/lieux/${camping}?du=2026-10-01&au=2026-10-07`;
+    const global = `/api/stats/global?du=2026-10-01&au=2026-10-07&lieuId=${camping}`;
+    // Sans date d'installation : tous les jours de la période (lieu sans horaires : ouvert tous les jours)
+    expect(await jours(fiche)).toEqual(["2026-10-07", "2026-10-06", "2026-10-05", "2026-10-04", "2026-10-03", "2026-10-02", "2026-10-01"]);
+    await prisma.lieu.update({ where: { id: camping }, data: { dateInstallation: new Date("2026-10-03T00:00:00Z") } });
+    expect(await jours(fiche)).toEqual(["2026-10-07", "2026-10-06", "2026-10-05", "2026-10-04", "2026-10-03"]);
+    expect(await jours(global)).toEqual(["2026-10-07", "2026-10-06", "2026-10-05", "2026-10-04", "2026-10-03"]);
+    // Date d'installation saisie après une vraie vente (le 05/10) : le jour de la vente reste
+    await prisma.lieu.update({ where: { id: camping }, data: { dateInstallation: new Date("2026-10-07T00:00:00Z") } });
+    expect(await jours(fiche)).toEqual(["2026-10-07", "2026-10-05"]);
+  });
+
   it("exporte les ventes et le classement au format Excel (.xlsx)", async () => {
     const binaire = (r: request.Test) =>
       r.buffer(true).parse((res, cb) => {
