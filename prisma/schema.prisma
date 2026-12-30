@@ -2505,3 +2505,34 @@ model AssistanceMessage {
   @@index([conversationId, id])
   @@map("assistance_messages")
 }
+
+// ─── Plateforme Konitys (30/12/2026) ───
+// Journal des events RabbitMQ publiés et reçus : lu par l'Admin Panel (/adminpanel/events*), écrit par src/konitys.
+// Mêmes colonnes que dans les autres apps de la plateforme : ne pas les renommer.
+model EventLog {
+  id         Int       @id @default(autoincrement())
+  routingKey String    @map("routing_key") @db.VarChar(255)
+  eventTable String?   @map("event_table") @db.VarChar(100)
+  action     String?   @db.VarChar(50)
+  refTable   String?   @map("ref_table") @db.VarChar(100)
+  sourceApp  String?   @map("source_app") @db.VarChar(100)
+  entityId   Int?      @map("entity_id")
+  processed  Boolean?  @default(false)
+  error      String?
+  eventData  Json?     @map("event_data")
+  // published | received
+  direction  String?   @default("received") @db.VarChar(20)
+  createdAt  DateTime? @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("event_logs")
+}
+
+// Réglages de l'API WS vue par l'Admin Panel (/adminpanel/ws/token) : une ligne, le jeton `ws_api_token`
+model WsConfig {
+  key       String    @id @db.VarChar(255)
+  value     String?
+  updatedAt DateTime? @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("ws_config")
+}

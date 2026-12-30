@@ -58,6 +58,16 @@ services:
       DONNEES_EXTERNES: ${DONNEES_EXTERNES:-1}
       TVA_DEFAUT_BP: ${TVA_DEFAUT_BP:-2000}
       INGEST_BODY_LIMIT: ${INGEST_BODY_LIMIT:-2mb}
+      # Plateforme Konitys : module /adminpanel/* et RabbitMQ par l'API HTTP de gestion (voir .env.example)
+      KONITYS_GATEWAY_URL: ${KONITYS_GATEWAY_URL:-}
+      APP_NAME: ${APP_NAME:-regie}
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-konitysevents}
+      RABBITMQ_ENABLED: ${RABBITMQ_ENABLED:-true}
+      RABBITMQ_HTTP_URL: ${RABBITMQ_HTTP_URL:-}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-}
+      KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-}
+      EVENT_LOGS_RETENTION_JOURS: ${EVENT_LOGS_RETENTION_JOURS:-}
     ports:
       - "${API_PORT:-3003}:3003"
     volumes:

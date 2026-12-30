@@ -63,6 +63,12 @@ import { utilisateurCourant, verifierAccesLieu, type UtilisateurRequest } from "
 import { requirePerm } from "./middleware/permissions.js";
 import { reponseErreur } from "./lib/http.js";
 import { buildPermissionsSchema } from "./permissions/schema.js";
+import creerRouteurAdminPanel from "./konitys/adminpanel/index.js";
+import { configKeycloak } from "./konitys/adminpanel/auth.js";
+import { db as dbKonitys } from "./konitys/db.js";
+import * as rabbitmq from "./konitys/rabbitmq-http.js";
+import { getSubscriptions } from "./konitys/refSync.js";
+import { EVENTS_PUBLIES } from "./konitys/publication.js";
 
 // BigInt (ids des transactions, lots…) sérialisé en chaîne dans les réponses JSON
 (BigInt.prototype as unknown as { toJSON: () => string }).toJSON = function () {
@@ -91,6 +97,21 @@ export function creerApp() {
   app.get(["/adminpanel/permissions-schema", "/api/adminpanel/permissions-schema"], cors(), (_req, res) => {
     res.json(buildPermissionsSchema());
   });
+
+  // Plateforme Konitys : module /adminpanel/* (base, Bus & Events, API WS, auto-test RabbitMQ) lu par l'Admin Panel.
+  // Monté ICI, avant toute autre authentification, et après le schéma des droits ci-dessus : il a sa propre
+  // protection (jeton Keycloak du realm Konitys, rôle admin) ; /adminpanel/health est public par contrat.
+  app.use(
+    creerRouteurAdminPanel({
+      db: dbKonitys,
+      rabbitmq,
+      appName: rabbitmq.appName(),
+      publishedEvents: EVENTS_PUBLIES,
+      getSubscriptions,
+      wsEndpoints: [], // pas d'API WS pour les autres apps aujourd'hui
+      keycloak: configKeycloak(),
+    })
+  );
 
   // Ingestion bornes : authentification par clé borne, pas de CORS (machine à machine)
   app.use(

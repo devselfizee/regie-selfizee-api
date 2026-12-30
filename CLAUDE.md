@@ -27,3 +27,27 @@ Règles :
 **Si le schéma a changé**, termine ta réponse par :
 « Droits mis à jour (+N clés : …). Après déploiement : Admin Panel → Profils & Droits → `regie` → Rafraîchir. »
 
+
+## Conformité plateforme Konitys (à maintenir à chaque modification)
+
+Référence : le dossier de conformité Konitys (README.md, 01-CONFORMITE.md, 02-DROITS.md).
+Avant de terminer chaque réponse, sur les fichiers touchés :
+1. Nouvelle route d'écriture → requirePerm('<clé>') + clé ajoutée au permissions-schema.
+   Nouvelle page → pages.<x>.view + garde. Nouveau bouton d'action → garde + clé.
+   Ne jamais retirer ni renommer une clé. Si le schéma change : le dire, et rappeler « Rafraîchir »
+   dans Admin Panel > Profils & Droits.
+2. Nouvelle table possédée → publishEvent après chaque écriture + ajout dans publishedEvents.
+3. Besoin d'une table d'une autre app → migration <table>_ref (colonnes utiles seulement) ;
+   refSync la découvre seul. Jamais d'écriture applicative dans une _ref.
+4. RabbitMQ uniquement par l'API HTTP de gestion (rabbitmq-http). Jamais amqplib / pika / port 5672.
+5. Le module /adminpanel reste monté avant toute autre authentification ; health et
+   permissions-schema restent publics.
+6. Aucun secret dans le code, dans les events publiés, ni dans les copies _ref.
+
+Dans cette API (copies du dossier : `docs/KONITYS_CONFORMITE.md` = 01-CONFORMITE.md, `docs/PERMISSIONS_APP_INTEGRATION.md` = 02-DROITS.md) :
+- Le code est dans `src/konitys/` : `adminpanel/` (routes lues par l'Admin Panel, montées dans `src/app.ts` juste après le schéma des droits), `rabbitmq-http.ts`, `refSync.ts`, `publication.ts`, `demarrage.ts` (appelé dans `src/index.ts` après `listen`, jamais dans les tests). Tests : `tests/konitys.test.ts`.
+- Clé de l'app : `regie` (`APP_NAME`, = `APP_KEY` du schéma des droits). Elle ne change jamais.
+- Publier une table possédée : l'inscrire dans `TABLES_PUBLIEES` (`src/konitys/publication.ts`, avec ses colonnes `exclues` : secrets, données personnelles inutiles aux autres apps), puis appeler `publier('<table>', '<action>', id, acteur)` après chaque écriture validée (après le commit, jamais dans une transaction). `publishedEvents` en est tiré. **Demander au développeur avant d'inscrire une table** qui contient des données personnelles.
+- Les tables se créent par migration Prisma, avec leur modèle dans `prisma/schema.prisma` (sinon `prisma migrate dev` voudra les supprimer) : c'est vrai pour une copie `<table>_ref` (`id` en clé primaire, colonnes nommées comme la source) comme pour `event_logs` et `ws_config`, dont les colonnes ne se renomment pas (contrat de l'Admin Panel).
+- L'accès base du module passe par `src/konitys/db.ts` (adaptateur sur Prisma) : Prisma type les paramètres, d'où les `CAST(... AS ...)` dans son SQL. Les garder.
+- `/adminpanel/*` (sauf `health` et `permissions-schema`) n'accepte qu'un jeton du realm `konitys` avec le rôle `admin` : jamais les en-têtes de développement (`X-Dev-*`), jamais le realm `regie` des clients. La console SQL reste en lecture seule (transaction `READ ONLY`).

@@ -133,6 +133,17 @@ Les **apporteurs d'affaires** (demande du 17/11/2026) sont rattachés à leurs l
 
 En local sans Keycloak, l'API considère l'appelant comme admin et tout est autorisé ; l'en-tête `X-Dev-Utilisateur: <email>` choisit l'utilisateur (ignoré en production).
 
+## Plateforme Konitys (conformité)
+
+La Régie suit le contrat de la plateforme Konitys (`docs/KONITYS_CONFORMITE.md`), clé d'app `regie`. Code dans `src/konitys/`.
+
+- **Module `/adminpanel/*`**, monté avant toute authentification de l'API : `GET /adminpanel/health` et `GET /adminpanel/permissions-schema` sont publics ; le reste (base de données en lecture, journal des events, API WS, auto-test `GET /adminpanel/health/rabbitmq`) exige un jeton Keycloak du realm `konitys` avec le rôle `admin`, vérifié par le module lui-même. La console SQL n'exécute que des lectures (transaction en lecture seule, 15 s et 1 000 lignes au plus).
+- **RabbitMQ par l'API HTTP de gestion** (`src/konitys/rabbitmq-http.ts`), jamais AMQP ni le port 5672 : exchange `konitysevents`, clés de routage `regie.{table}.{action}`, queue `regie.ref_sync` pour les copies `*_ref` d'autres apps (`src/konitys/refSync.ts`, tables découvertes au démarrage). Sans `RABBITMQ_URL`, tout est éteint et l'API tourne normalement.
+- **Journal `event_logs`** : chaque event publié ou reçu, lu par l'onglet Bus & Events de l'Admin Panel ; purgé après `EVENT_LOGS_RETENTION_JOURS` (90 par défaut).
+- **Tables publiées** : la liste de `src/konitys/publication.ts`, validée par le développeur (données personnelles et secrets exclus).
+
+Variables : voir la fin de `.env.example`. Après déploiement, un admin inscrit l'app dans l'Admin Panel (Administration des applications, puis Hub → Applications) : la conformité ne l'inscrit pas.
+
 ## Phasage (CDC §9.3)
 
 1. **V1, socle** : lieux, bornes, affectations, ingestion, vue globale, vue par lieu, exports.
