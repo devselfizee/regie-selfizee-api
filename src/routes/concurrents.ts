@@ -3,6 +3,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
+import { acteurDe, publier } from "../konitys/publication.js";
 import { type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { geocoder } from "../lib/geocodage.js";
 import { categorieGoogle, devinerCategorie } from "../concurrents/categorie.js";
@@ -281,6 +282,7 @@ concurrentsRouter.post(
         await db.auditLog.create({ data: { userId: req.utilisateur?.id ?? null, entite: "lieu", entiteId: String(l.id), action: "CREATION", apres: { depuisEmplacementConcurrent: e.id } } });
         return l;
       });
+      publier("lieux", "inserted", lieu.id, acteurDe(req));
       crees.push({ emplacementId: e.id, lieuId: lieu.id });
     }
     res.status(201).json({ crees: crees.length, dejaProspects: d.ids.length - emplacements.length, lieux: crees });

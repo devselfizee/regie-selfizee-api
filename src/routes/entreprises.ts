@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
+import { acteurDe, publier } from "../konitys/publication.js";
 import { compteRegieAdmis, DROIT_COMME, nomDuCompte, peutSeConnecterComme, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { libellesProfils, requirePerm } from "../middleware/permissions.js";
 import { comptesRegieConfigures } from "../lib/keycloakRegie.js";
@@ -40,6 +41,7 @@ entreprisesRouter.post(
   asynchrone(async (req, res) => {
     const d = corpsEntreprise.parse(req.body);
     const e = await prisma.entreprise.create({ data: d, select: { id: true } });
+    publier("entreprises", "inserted", e.id, acteurDe(req));
     res.status(201).json(e);
   })
 );
@@ -61,7 +63,8 @@ entreprisesRouter.patch(
   "/:id",
   asynchrone(async (req, res) => {
     const d = corpsEntreprise.partial().extend({ actif: z.boolean().optional() }).parse(req.body);
-    await prisma.entreprise.update({ where: { id: id(req.params.id) }, data: d });
+    const e = await prisma.entreprise.update({ where: { id: id(req.params.id) }, data: d, select: { id: true } });
+    publier("entreprises", "updated", e.id, acteurDe(req));
     res.json({ ok: true });
   })
 );
@@ -79,10 +82,13 @@ entreprisesRouter.put(
     // Un lieu n'appartient qu'à une entreprise : le retirer d'abord de l'autre, en connaissance de cause
     const ailleurs = lieux.find((l) => l.entrepriseId && l.entrepriseId !== entrepriseId);
     if (ailleurs) throw new HttpError(409, "LIEU_AUTRE_ENTREPRISE", `${ailleurs.enseigne} appartient déjà à une autre entreprise.`);
+    const retires = await prisma.lieu.findMany({ where: { entrepriseId, id: { notIn: ids } }, select: { id: true } });
     await prisma.$transaction([
       prisma.lieu.updateMany({ where: { entrepriseId, id: { notIn: ids } }, data: { entrepriseId: null } }),
       prisma.lieu.updateMany({ where: { id: { in: ids } }, data: { entrepriseId } }),
     ]);
+    // Bus Konitys : les lieux dont l'entreprise a changé (retirés, ou rattachés à l'instant)
+    publier("lieux", "updated", [...retires.map((l) => l.id), ...lieux.filter((l) => l.entrepriseId !== entrepriseId).map((l) => l.id)], acteurDe(req));
     res.json({ ok: true });
   })
 );

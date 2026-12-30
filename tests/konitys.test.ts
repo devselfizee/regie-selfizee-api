@@ -10,7 +10,8 @@ import { configKeycloak } from "../src/konitys/adminpanel/auth.js";
 import { db } from "../src/konitys/db.js";
 import * as rabbitmq from "../src/konitys/rabbitmq-http.js";
 import { appliquerEvent, decouvrirTables, demarrerRefSync, arreterRefSync, getSubscriptions, type Cibles } from "../src/konitys/refSync.js";
-import { lignePubliee } from "../src/konitys/publication.js";
+import { EVENTS_PUBLIES, lignePubliee, publier, TABLES_PUBLIEES } from "../src/konitys/publication.js";
+import { viderBase } from "./aide.js";
 import { purgerEventLogs, retentionJournal } from "../src/konitys/demarrage.js";
 
 // Conformité à la plateforme Konitys (dossier de conformité, 01-CONFORMITE.md) : module /adminpanel/*, RabbitMQ par
@@ -435,6 +436,97 @@ describe("/adminpanel/events et /adminpanel/ws", () => {
     expect((await admin.get("/adminpanel/ws/token")).body.token).toBe(cree.body.token);
     const autre = await admin.post("/adminpanel/ws/token");
     expect(autre.body.token).not.toBe(cree.body.token);
+  });
+});
+
+describe("tables publiées sur le bus (référentiel validé le 30/12/2026)", () => {
+  const api = creerApp();
+  type Publie = { routing_key: string; payload: { id: number; table: string; action: string; app: string; data: Record<string, unknown>; actor: { email?: string } | null } };
+  /** RabbitMQ simulé et connecté ; rend les events publiés, décodés */
+  async function brancher() {
+    process.env.RABBITMQ_URL = "amqp://regie:secret@rabbitmq:5672/plateform";
+    const appels = simulerRabbit();
+    rabbitmq.initEventLog(db);
+    expect(await rabbitmq.initRabbitMQ()).toBe(true);
+    return (): Publie[] => appels.filter((a) => a.url.endsWith("/publish")).map((a) => ({ routing_key: String(a.corps!.routing_key), payload: JSON.parse(String(a.corps!.payload)) }));
+  }
+  const attendre = (publies: () => Publie[], cles: string[]) => vi.waitFor(() => expect(publies().map((e) => e.routing_key)).toEqual(cles), { timeout: 5000 });
+
+  beforeEach(viderBase);
+
+  it("déclare le référentiel, et seulement lui : aucune table de personnes, de ventes ou d'invités", () => {
+    expect(EVENTS_PUBLIES.map((e) => e.table)).toEqual(["lieux", "bornes", "affectations_borne", "entreprises", "gammes", "ref_valeurs"]);
+    for (const e of EVENTS_PUBLIES) expect(e.actions.every((x) => ["inserted", "updated", "deleted", "archived", "restored"].includes(x))).toBe(true);
+  });
+
+  it("les colonnes exclues existent bien en base (une colonne renommée ne redevient pas publique en silence)", async () => {
+    for (const t of TABLES_PUBLIEES) {
+      const { rows } = await db.query("SELECT column_name::text AS c FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", [t.table]);
+      const colonnes = rows.map((r) => r.c);
+      expect(colonnes, t.table).toContain("id");
+      for (const c of "exclues" in t ? t.exclues : []) expect(colonnes, `${t.table}.${c}`).toContain(c);
+    }
+    // Aucune colonne qui ressemble à un secret ne reste publiable
+    for (const t of TABLES_PUBLIEES) {
+      const { rows } = await db.query("SELECT column_name::text AS c FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", [t.table]);
+      const publiees = Object.keys(lignePubliee(t, Object.fromEntries(rows.map((r) => [r.c, 1]))));
+      expect(publiees.filter((c) => /key|hash|secret|token|jeton|passe|password|email|telephone|notes|cles/i.test(c)), t.table).toEqual([]);
+    }
+  });
+
+  it("une écriture par l'API publie la ligne de la base, sans ses colonnes secrètes, après l'écriture", async () => {
+    const publies = await brancher();
+    await prisma.user.create({ data: { email: "admin@test.fr", nom: "Admin", prenom: "Ada", role: "ADMIN" } });
+    const dev = (r: request.Test) => r.set("X-Dev-Utilisateur", "admin@test.fr").set("X-Dev-Droits", "*");
+
+    const gamme = (await dev(request(api).post("/api/referentiel/gammes")).send({ code: "MA_TROMBINE", libelle: "Ma Trombine" }).expect(201)).body;
+    const type = (await dev(request(api).post("/api/referentiel/valeurs")).send({ categorie: "TYPE_LIEU", code: "CAMPING", libelle: "Camping" }).expect(201)).body;
+    await attendre(publies, ["regie.gammes.inserted", "regie.ref_valeurs.inserted"]);
+    expect(publies()[0].payload).toMatchObject({ id: gamme.id, table: "gammes", action: "inserted", app: "regie", data: { id: gamme.id, code: "MA_TROMBINE", libelle: "Ma Trombine", actif: true }, actor: { email: "admin@test.fr" } });
+
+    const borne = (await dev(request(api).post("/api/bornes")).send({ identifiant: "S476", gammeId: gamme.id, coutAchatCents: 500000 }).expect(201)).body;
+    const lieu = (await dev(request(api).post("/api/lieux")).send({ enseigne: "Camping des Pins", typeLieuId: type.id, notes: "code du portail 1234" }).expect(201)).body;
+    await attendre(publies, ["regie.gammes.inserted", "regie.ref_valeurs.inserted", "regie.bornes.inserted", "regie.lieux.inserted"]);
+    const b = publies()[2].payload.data;
+    // Noms de colonnes de la base (une copie _ref ailleurs porte les mêmes), jamais la clé d'API ni les coûts
+    expect(b).toMatchObject({ id: borne.id, identifiant: "S476", gamme_id: gamme.id, statut: "EN_STOCK", demo: false });
+    for (const c of ["api_key_hash", "api_key_prefix", "api_key_cree_le", "cout_achat_cents", "dernier_heartbeat", "apiKeyHash"]) expect(b, c).not.toHaveProperty(c);
+    const l = publies()[3].payload.data;
+    expect(l).toMatchObject({ id: lieu.id, enseigne: "Camping des Pins", type_lieu_id: type.id, statut: expect.any(String) });
+    for (const c of ["notes", "infos_borne", "localisation_cles", "disponibilite_contacts"]) expect(l, c).not.toHaveProperty(c);
+    expect(JSON.stringify(publies())).not.toContain("1234");
+
+    // Affectation : la nouvelle, et la borne dont le statut passe à « installée »
+    const aff = (await dev(request(api).post("/api/affectations")).send({ borneId: borne.id, lieuId: lieu.id, debut: "2026-12-01T00:00:00Z" }).expect(201)).body;
+    await vi.waitFor(() => expect(publies().slice(4).map((e) => e.routing_key).sort()).toEqual(["regie.affectations_borne.inserted", "regie.bornes.updated"]), { timeout: 5000 });
+    expect(publies().find((e) => e.routing_key === "regie.affectations_borne.inserted")!.payload.data).toMatchObject({ id: aff.id, borne_id: borne.id, lieu_id: lieu.id });
+    expect(publies().find((e) => e.routing_key === "regie.bornes.updated")!.payload.data).toMatchObject({ statut: "INSTALLEE" });
+
+    await dev(request(api).delete(`/api/affectations/${aff.id}`)).expect(204);
+    await vi.waitFor(() => expect(publies().at(-1)).toMatchObject({ routing_key: "regie.affectations_borne.deleted", payload: { id: aff.id, data: { id: aff.id } } }), { timeout: 5000 });
+
+    // Tout est journalisé pour l'onglet Bus & Events
+    await vi.waitFor(async () => expect((await admin.get("/adminpanel/events/stats")).body.data.totals).toMatchObject({ published: "7", errors: "0" }), { timeout: 5000 });
+  });
+
+  it("les données de démonstration et les actions non déclarées ne partent pas ; RabbitMQ éteint : rien, sans erreur", async () => {
+    const gamme = await prisma.gamme.create({ data: { code: "DEMO", libelle: "Démo" } });
+    const demo = await prisma.borne.create({ data: { identifiant: "DEMO-1", gammeId: gamme.id, demo: true } });
+    const vraie = await prisma.borne.create({ data: { identifiant: "S477", gammeId: gamme.id } });
+
+    // Éteint : aucun appel réseau
+    const eteint = simulerRabbit();
+    publier("bornes", "updated", vraie.id);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(eteint).toHaveLength(0);
+
+    const publies = await brancher();
+    publier("bornes", "updated", [demo.id, vraie.id, vraie.id, 999_999]);
+    publier("gammes", "deleted" as never, gamme.id);
+    await attendre(publies, ["regie.bornes.updated"]);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(publies()).toHaveLength(1);
+    expect(publies()[0].payload.data).toMatchObject({ id: vraie.id, identifiant: "S477" });
   });
 });
 

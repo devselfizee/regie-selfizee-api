@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
+import { acteurDe, publier } from "../konitys/publication.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { requirePerm, libellesProfils, clesAccordees, diagnosticAcces } from "../middleware/permissions.js";
 import { utilisateurSuperAdmin } from "../lib/superAdmin.js";
@@ -164,6 +165,7 @@ utilisateursRouter.post(
     const ailleurs = lieux.find((l) => l.entrepriseId && l.entrepriseId !== d.entrepriseId);
     if (ailleurs) throw new HttpError(409, "LIEU_AUTRE_ENTREPRISE", `${ailleurs.enseigne} appartient déjà à une autre entreprise.`);
     await prisma.lieu.updateMany({ where: { id: { in: lieux.map((l) => l.id) }, entrepriseId: null }, data: { entrepriseId: d.entrepriseId } });
+    publier("lieux", "updated", lieux.filter((l) => !l.entrepriseId).map((l) => l.id), acteurDe(req));
     // Le nom tient lieu d'e-mail tant que la personne ne s'est jamais connectée : on ne le recopie pas
     const nom = ancien.nom && ancien.nom !== ancien.email ? ancien.nom : ancien.email.split("@")[0];
     const compteId = await creerCompteClient(d.entrepriseId, { email: ancien.email, prenom: ancien.prenom || "-", nom, profilIds: d.profilIds, lieuIds: lieux.map((l) => l.id) });

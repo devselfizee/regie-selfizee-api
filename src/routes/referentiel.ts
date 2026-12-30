@@ -3,6 +3,7 @@ import { RefCategorie } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
+import { acteurDe, publier } from "../konitys/publication.js";
 import { antennesConfigure, synchroniserVillesPrincipales } from "../antennes/villes.js";
 import { requirePerm } from "../middleware/permissions.js";
 
@@ -53,7 +54,9 @@ referentielRouter.post(
       })
       .parse(req.body);
     if (data.categorie === "ANTENNE") throw sourceExterne();
-    res.status(201).json(await prisma.refValeur.create({ data }));
+    const valeur = await prisma.refValeur.create({ data });
+    publier("ref_valeurs", "inserted", valeur.id, acteurDe(req));
+    res.status(201).json(valeur);
   })
 );
 
@@ -65,6 +68,7 @@ referentielRouter.post(
     const { ids } = z.object({ ids: z.array(z.number().int()).min(1).max(500) }).parse(req.body);
     await refuserSourceExterne(ids);
     await prisma.$transaction(ids.map((id, ordre) => prisma.refValeur.update({ where: { id }, data: { ordre } })));
+    publier("ref_valeurs", "updated", ids, acteurDe(req));
     res.status(204).end();
   })
 );
@@ -83,7 +87,9 @@ referentielRouter.patch(
       })
       .parse(req.body);
     await refuserSourceExterne([Number(req.params.id)]);
-    res.json(await prisma.refValeur.update({ where: { id: Number(req.params.id) }, data }));
+    const valeur = await prisma.refValeur.update({ where: { id: Number(req.params.id) }, data });
+    publier("ref_valeurs", "updated", valeur.id, acteurDe(req));
+    res.json(valeur);
   })
 );
 
@@ -93,7 +99,9 @@ referentielRouter.post(
   requirePerm("referentiel.edit"),
   asynchrone(async (req, res) => {
     const data = z.object({ code: codeSchema, libelle: z.string().trim().min(1) }).parse(req.body);
-    res.status(201).json(await prisma.gamme.create({ data }));
+    const gamme = await prisma.gamme.create({ data });
+    publier("gammes", "inserted", gamme.id, acteurDe(req));
+    res.status(201).json(gamme);
   })
 );
 
@@ -120,7 +128,9 @@ referentielRouter.patch(
   "/gammes/:id",
   requirePerm("referentiel.edit"),
   asynchrone(async (req, res) => {
-    res.json(await prisma.gamme.update({ where: { id: Number(req.params.id) }, data: patchSimple.parse(req.body) }));
+    const gamme = await prisma.gamme.update({ where: { id: Number(req.params.id) }, data: patchSimple.parse(req.body) });
+    publier("gammes", "updated", gamme.id, acteurDe(req));
+    res.json(gamme);
   })
 );
 

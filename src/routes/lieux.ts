@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { departement } from "../lib/departement.js";
 import { asynchrone, HttpError } from "../lib/http.js";
+import { acteurDe, publier } from "../konitys/publication.js";
 import { perimetreLieux, verifierAccesLieu, type UtilisateurRequest } from "../middleware/utilisateur.js";
 import { jourEtHeureLocaux } from "../lib/temps.js";
 import { geocoder } from "../lib/geocodage.js";
@@ -210,6 +211,7 @@ lieuxRouter.delete(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     if (!utilisateurSuperAdmin(req.utilisateur)) throw new HttpError(403, "SUPER_ADMIN_REQUIS", "Seul un super admin peut supprimer un lieu.");
     await prisma.lieu.update({ where: { id: Number(req.params.id), supprimeLe: null }, data: { supprimeLe: new Date(), supprimeParId: req.utilisateur!.id } });
+    publier("lieux", "archived", Number(req.params.id), acteurDe(req));
     res.status(204).end();
   })
 );
@@ -311,6 +313,7 @@ lieuxRouter.post(
       },
     });
     await prisma.auditLog.create({ data: { userId: req.utilisateur?.id ?? null, entite: "lieu", entiteId: String(lieu.id), action: "CREATION" } });
+    publier("lieux", "inserted", lieu.id, acteurDe(req));
     res.status(201).json(lieu);
   })
 );
@@ -367,6 +370,7 @@ lieuxRouter.put(
       });
     });
     await prisma.auditLog.create({ data: { userId: req.utilisateur?.id ?? null, entite: "lieu", entiteId: String(lieuId), action: "MODIFICATION" } });
+    publier("lieux", "updated", lieuId, acteurDe(req));
     res.json(lieu);
   })
 );
@@ -392,6 +396,7 @@ lieuxRouter.post(
         where: { id: l.id },
         data: { latitude: Math.round(p.latitude * 1e6) / 1e6, longitude: Math.round(p.longitude * 1e6) / 1e6 },
       });
+      publier("lieux", "updated", l.id, acteurDe(_req));
       places++;
     }
     res.json({ places, introuvables });

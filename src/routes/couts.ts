@@ -3,6 +3,7 @@ import { CategorieCout } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone } from "../lib/http.js";
+import { acteurDe, publier } from "../konitys/publication.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { jourEtHeureLocaux } from "../lib/temps.js";
 import { lireFiltres, ymd } from "../stats/filtres.js";
@@ -156,7 +157,10 @@ rentabiliteRouter.patch(
         dateMiseEnService: jour.nullable(),
       })
       .parse(req.body);
-    res.json(await prisma.borne.update({ where: { id: Number(req.params.id) }, data, select: { id: true, coutAchatCents: true, dureeAmortissementMois: true, dateMiseEnService: true } }));
+    const borne = await prisma.borne.update({ where: { id: Number(req.params.id) }, data, select: { id: true, coutAchatCents: true, dureeAmortissementMois: true, dateMiseEnService: true } });
+    // Bus Konitys : seule la date de mise en service est publiée, jamais les coûts
+    publier("bornes", "updated", borne.id, acteurDe(req));
+    res.json(borne);
   })
 );
 

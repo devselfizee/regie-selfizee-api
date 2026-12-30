@@ -1,5 +1,6 @@
 // Calendrier (CDC V3) : jours fériés, zone et vacances scolaires.
 import { prisma } from "../lib/prisma.js";
+import { publier } from "../konitys/publication.js";
 import { localParis } from "../alertes/ouverture.js";
 import { geocoder } from "../lib/geocodage.js";
 
@@ -142,6 +143,7 @@ export async function completerCodesPostaux() {
     const p = await geocoder(l);
     if (p?.codePostal) {
       await prisma.lieu.update({ where: { id: l.id }, data: { codePostal: p.codePostal } });
+      publier("lieux", "updated", l.id);
       completes++;
     }
   }

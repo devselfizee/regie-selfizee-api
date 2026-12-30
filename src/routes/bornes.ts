@@ -3,6 +3,7 @@ import { BorneStatut, type Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { asynchrone, HttpError } from "../lib/http.js";
+import { acteurDe, publier } from "../konitys/publication.js";
 import type { UtilisateurRequest } from "../middleware/utilisateur.js";
 import { genererCle } from "../lib/cleBorne.js";
 import { reattribuerTransactions } from "../ingestion/reattribution.js";
@@ -79,6 +80,7 @@ bornesRouter.delete(
   asynchrone<UtilisateurRequest>(async (req, res) => {
     if (!utilisateurSuperAdmin(req.utilisateur)) throw new HttpError(403, "SUPER_ADMIN_REQUIS", "Seul un super admin peut supprimer une borne.");
     await prisma.borne.update({ where: { id: Number(req.params.id), supprimeLe: null }, data: { supprimeLe: new Date(), supprimeParId: req.utilisateur!.id } });
+    publier("bornes", "archived", Number(req.params.id), acteurDe(req));
     res.status(204).end();
   })
 );
@@ -161,6 +163,7 @@ bornesRouter.post(
         modules: module ? { create: { typeId: module.typeId, numeroSerie: module.numeroSerie, identifiantPrestataire: module.identifiantPrestataire, installeLe: new Date() } } : undefined,
       },
     });
+    publier("bornes", "inserted", borne.id, acteurDe(req));
     res.status(201).json({ ...sansCle(borne), cleApi: cle.cle });
   })
 );
@@ -176,6 +179,7 @@ bornesRouter.put(
       if (module) await changerModule(db, borneId, module);
       return db.borne.update({ where: { id: borneId }, data });
     });
+    publier("bornes", "updated", borneId, acteurDe(req));
     res.json(sansCle(borne));
   })
 );
@@ -227,15 +231,21 @@ affectationsRouter.post(
       .refine((a) => !a.fin || a.fin > a.debut, "fin doit être après début")
       .parse(req.body);
 
+    let clotureeId: number | null = null;
     const affectation = await prisma.$transaction(async (db) => {
       const ouverte = await db.affectationBorne.findFirst({ where: { borneId, fin: null } });
       if (ouverte && ouverte.debut < debut) {
         await db.affectationBorne.update({ where: { id: ouverte.id }, data: { fin: debut } });
+        clotureeId = ouverte.id;
       }
       return db.affectationBorne.create({ data: { borneId, lieuId, debut, fin, emplacementNotes } });
     });
 
-    await prisma.borne.updateMany({ where: { id: borneId, statut: "EN_STOCK" }, data: { statut: "INSTALLEE" } });
+    const installee = await prisma.borne.updateMany({ where: { id: borneId, statut: "EN_STOCK" }, data: { statut: "INSTALLEE" } });
+    // Bus Konitys : l'affectation clôturée, la nouvelle, et la borne si son statut vient de changer
+    if (clotureeId !== null) publier("affectations_borne", "updated", clotureeId, acteurDe(req));
+    publier("affectations_borne", "inserted", affectation.id, acteurDe(req));
+    if (installee.count) publier("bornes", "updated", borneId, acteurDe(req));
     await reattribuerTransactions(borneId, debut, fin ?? null);
     res.status(201).json(affectation);
   })
@@ -255,6 +265,7 @@ affectationsRouter.patch(
     if (fin && fin <= debut) throw new HttpError(400, "DATES_INVALIDES", "fin doit être après début");
 
     const apres = await prisma.affectationBorne.update({ where: { id: avant.id }, data: { ...patch } });
+    publier("affectations_borne", "updated", apres.id, acteurDe(req));
 
     // Plage couvrant l'ancienne et la nouvelle période
     const plageDebut = debut < avant.debut ? debut : avant.debut;
@@ -274,6 +285,7 @@ affectationsRouter.delete(
       prisma.transaction.updateMany({ where: { affectationId: id }, data: { affectationId: null, lieuId: null } }),
       prisma.affectationBorne.delete({ where: { id } }),
     ]);
+    publier("affectations_borne", "deleted", id, acteurDe(req));
     await reattribuerTransactions(a.borneId, a.debut, a.fin);
     res.status(204).end();
   })

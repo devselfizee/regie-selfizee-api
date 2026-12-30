@@ -1,4 +1,5 @@
 import { prisma } from "../lib/prisma.js";
+import { publier } from "../konitys/publication.js";
 
 // Villes principales de l'application Antennes (Georgie) : source de la liste « Villes principales »
 // de la Régie (RefValeur ANTENNE, rattachée aux lieux par lieux.antenne_id).
@@ -70,6 +71,7 @@ export async function synchroniserVillesPrincipales(): Promise<ResultatSynchroVi
     if (deja) {
       if (deja.libelle !== libelle || deja.actif !== estActif) {
         await prisma.refValeur.update({ where: { id: deja.id }, data: { libelle, actif: estActif } });
+        publier("ref_valeurs", "updated", deja.id);
         r.majees++;
       }
       continue;
@@ -77,17 +79,20 @@ export async function synchroniserVillesPrincipales(): Promise<ResultatSynchroVi
     const manuelle = manuelles.get(normaliser(libelle));
     if (manuelle) {
       await prisma.refValeur.update({ where: { id: manuelle.id }, data: { code, libelle, actif: estActif } });
+      publier("ref_valeurs", "updated", manuelle.id);
       manuelles.delete(normaliser(libelle));
       r.rapprochees++;
       continue;
     }
-    await prisma.refValeur.create({ data: { categorie: "ANTENNE", code, libelle, actif: estActif } });
+    const creee = await prisma.refValeur.create({ data: { categorie: "ANTENNE", code, libelle, actif: estActif }, select: { id: true } });
+    publier("ref_valeurs", "inserted", creee.id);
     r.creees++;
   }
 
   for (const v of existantes) {
     if (v.code.startsWith(PREFIXE) && !vus.has(v.code) && v.actif) {
       await prisma.refValeur.update({ where: { id: v.id }, data: { actif: false } });
+      publier("ref_valeurs", "updated", v.id);
       r.desactivees++;
     }
   }
